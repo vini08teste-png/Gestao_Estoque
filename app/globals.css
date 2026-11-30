@@ -445,12 +445,28 @@ tbody tr + tr { border-top: 1px solid var(--line); }
 .record-details { min-width: 160px; }
 .record-details summary { color: var(--brand); font-weight: 650; cursor: pointer; }
 .record-details p, .record-details .form-stack, .record-details .button { margin-top: 8px; }
-.personal-equipment { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); }
+.personal-equipment { display: grid; align-items: start; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); }
 .personal-equipment-card { padding: 18px; display: grid; gap: 12px; align-content: start; justify-items: start; }
 .personal-equipment-card h3 { font-size: 1.125rem; font-weight: 700; }
 .personal-equipment-card dl { display: flex; flex-wrap: wrap; gap: 8px 16px; }
 .personal-equipment-card dt { color: var(--muted); font-size: .875rem; }
 .personal-equipment-card dd { font-weight: 650; }
+.personal-item-actions > .button { justify-self: start; }
+.replacement-dialog { inset: 0; margin: auto; padding: 0; width: min(520px, calc(100% - 24px)); max-height: calc(100dvh - 24px); overflow: hidden; color: inherit; }
+.replacement-dialog::backdrop { background: #15172299; }
+.replacement-dialog form { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; max-height: calc(100dvh - 26px); }
+.replacement-dialog-heading, .replacement-dialog-content, .replacement-dialog-footer { padding: clamp(12px, 3vw, 20px); }
+.replacement-dialog-heading { border-bottom: 1px solid var(--line); }
+.replacement-dialog-heading p, .replacement-dialog-note { color: var(--muted); font-size: .875rem; overflow-wrap: anywhere; }
+.replacement-dialog-content { display: grid; gap: 14px; overflow: auto; overscroll-behavior: contain; }
+.replacement-dialog-fields { display: grid; grid-template-columns: minmax(0, 1fr) 7rem; gap: 12px; align-items: start; }
+.replacement-dialog-fields .field { min-width: 0; }
+.replacement-contract { padding: 8px 0; font-weight: 400; overflow-wrap: anywhere; }
+.replacement-dialog-footer { display: grid; gap: 8px; border-top: 1px solid var(--line); }
+.replacement-dialog-footer .operation-actions { justify-content: flex-end; }
+@media (max-width: 440px) {
+  .replacement-dialog-fields { grid-template-columns: 1fr; }
+}
 .sidebar .main-nav { margin-bottom: 18px; }
 .login-shell {
   display: grid;

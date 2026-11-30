@@ -15,7 +15,7 @@ import { EquipmentPicker } from "@/components/equipment-picker";
 import { ItemCategoryFields } from "@/components/item-category-fields";
 import { RequestEquipmentField } from "@/components/request-equipment-field";
 import { RowActions } from "@/components/row-actions";
-import { ReplacementPhotoField } from "@/components/replacement-photo-field";
+import { ReplacementDialog } from "@/components/replacement-dialog";
 import { Icon } from "@/components/icon";
 import { canAdminister, type AccessScope } from "@/lib/auth";
 import { db } from "@/lib/db";
@@ -661,22 +661,12 @@ export async function Deliveries({ scope, create, requestId, registered, paper =
   const pendingIds = new Set(pending.map((row) => row.id));
   const outOfUse = [...latest, ...confirmed.filter((row) => !latestIds.has(row.id))].filter((row) => row.retirement);
   const today = todayInBrazil();
+  const replacementContracts = personalContracts.map((contract) => ({ id: contract.id, name: `${stockContractLabel(contract)} · ${contract.unit.name}` }));
   const replacement = (row: (typeof rows)[number]) => row.replacementRequests.length ?
     <Link className="text-action" href={`/${companyId}/minhas-solicitacoes`}>Troca solicitada</Link> : row.returnedQuantity >= row.quantity ? null :
-    !personalContracts.length ? null : <details className="record-details personal-item-action">
-      <summary>Solicitar troca</summary>
-      <ActionForm action={requestReplacement.bind(null, companyId, row.id, randomUUID())} label="Enviar pedido de troca">
-        <Choose label="Contrato" name="contract" selected={personalContracts.some(({ id }) => id === row.warehouseId) ? row.warehouseId! :
-          personalContracts.length === 1 ? personalContracts[0].id : ""} values={personalContracts.map((contract) =>
-            ({ id: contract.id, name: `${stockContractLabel(contract)} · ${contract.unit.name}` }))} />
-        <label className="field">Quantidade<input name="quantity" type="number" min={1}
-          max={row.quantity - row.returnedQuantity} defaultValue={row.quantity - row.returnedQuantity} required /></label>
-        <p>Descreva o motivo da troca, anexe uma foto ou envie os dois.</p>
-        <p>Entregue o item antigo ao operador de estoque para descarte ao receber a substituição.</p>
-        <label className="field">Justificativa da troca<textarea name="reason" rows={2} maxLength={500} /></label>
-        <ReplacementPhotoField />
-      </ActionForm>
-    </details>;
+    !replacementContracts.length ? null : <ReplacementDialog action={requestReplacement.bind(null, companyId, row.id, randomUUID())}
+      item={row.equipment.name} quantity={row.quantity - row.returnedQuantity} contracts={replacementContracts}
+      selected={replacementContracts.find(({ id }) => id === (row.warehouseId ?? row.historicalContractId))?.id ?? ""} />;
   const term = own ? receiptTerm(companyId) : null;
   const receiptCell = (row: (typeof rows)[number], canConfirm: boolean) => {
     if (row.receipt) return <div className="receipt-status">
