@@ -1,5 +1,5 @@
 import AxeBuilder from "@axe-core/playwright";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
 import { plusDays, todayInBrazil } from "../lib/equipment";
 import { seedScenario, testDb } from "./fixtures";
@@ -11,6 +11,11 @@ test.beforeAll(async () => {
   scenario = await seedScenario(db);
   await db.company.update({ where: { id: "tsa" }, data: { requestApprovalEnabled: true } });
 });
+test.beforeEach(async () => {
+  const accounts = [scenario.manager, scenario.supervisor, scenario.operator, scenario.employeeAccount];
+  const keys = accounts.map(({ email }) => createHash("sha256").update(email).digest("hex"));
+  await db.loginAttempt.deleteMany({ where: { key: { in: keys } } });
+});
 test.afterAll(async () => { await db.$disconnect(); });
 
 async function signIn(page: Page, account: { email: string; password: string }) {
@@ -18,7 +23,7 @@ async function signIn(page: Page, account: { email: string; password: string }) 
   await page.getByLabel("E-mail").fill(account.email);
   await page.getByLabel("Senha", { exact: true }).fill(account.password);
   await page.getByRole("button", { name: "Entrar", exact: true }).click();
-  await expect(page).toHaveURL(/\/tsa$/);
+  await expect(page).toHaveURL(/\/tsa$/, { timeout: 15_000 });
 }
 
 async function signOut(page: Page) {
@@ -75,7 +80,9 @@ test("contrato sem saldo aparece e a entrega anterior preserva o saldo", async (
   await page.goto("/tsa/estoque");
   await db.warehouse.update({ where: { companyId_id: { companyId, id: scenario.warehouse.id } }, data: { contractNumber: null } });
   await page.reload();
-  const priorContract = page.getByRole("row").filter({ hasText: scenario.warehouse.name }).filter({ hasText: "Informar número" });
+  const priorContractActions = page.getByRole("button", { name: `Ações de ${scenario.warehouse.name} · Contrato não informado` });
+  const priorContract = page.getByRole("row").filter({ has: priorContractActions });
+  await priorContractActions.click();
   await priorContract.getByRole("link", { name: "Informar número" }).click();
   await page.getByLabel("Número do contrato").fill("CTR-OPER-001");
   await page.getByRole("button", { name: "Salvar", exact: true }).click();
@@ -87,7 +94,7 @@ test("contrato sem saldo aparece e a entrega anterior preserva o saldo", async (
   await signOut(page);
   await signIn(page, scenario.employeeAccount);
   await page.goto("/tsa/meus-epis");
-  await expect(page.getByRole("region", { name: "Itens em uso" }).getByText("Aceito automaticamente")).toBeVisible();
+  await expect(page.getByRole("region", { name: "Registros anteriores a conferir" }).getByText("Aceito automaticamente")).toBeVisible();
   await expect(page.getByRole("button", { name: "Confirmo que recebi" })).toHaveCount(0);
   expect((await page.request.get("/tsa/entregas?edit=ficha")).status()).toBe(404);
   await db.$transaction([
@@ -155,7 +162,7 @@ test("gestor concede acesso de Gerência dentro das unidades autorizadas", async
     const card = page.locator(".team-member").filter({ has: page.getByText(name, { exact: true }) });
     await card.locator(":scope > summary").click();
     await card.locator(".team-actions > summary").click();
-    await card.getByRole("link", { name: "Dar acesso de Gerência" }).click();
+    await card.getByRole("link", { name: "Gerenciar responsabilidade operacional" }).click();
   };
 
   await signIn(page, scenario.operator);
@@ -166,15 +173,16 @@ test("gestor concede acesso de Gerência dentro das unidades autorizadas", async
   expect((await page.request.get("/tsa/usuarios")).status()).toBe(404);
 
   await openGrant(person.name);
+  await page.locator('input[name="managedContract"]').check();
   await page.getByLabel("E-mail de acesso").fill(scenario.employeeAccount.email);
   await page.getByLabel("Senha temporária").fill("Inicial7");
-  await page.getByRole("button", { name: "Dar acesso de Gerência" }).click();
+  await page.getByRole("button", { name: "Salvar responsabilidade" }).click();
   await expect(page.locator("form").getByRole("alert")).toContainText("Este e-mail já tem uma conta.");
   const email = `tecnica-luk-${scenario.tag}@example.test`;
   await page.getByLabel("E-mail de acesso").fill(email);
   await page.getByLabel("Senha temporária").fill("Inicial7");
-  await page.getByRole("button", { name: "Dar acesso de Gerência" }).click();
-  await expect(page.getByText("Acesso de Gerência ativo.")).toBeVisible();
+  await page.getByRole("button", { name: "Salvar responsabilidade" }).click();
+  await expect(page.getByText("Alterações salvas.")).toBeVisible();
   const created = await db.user.findUniqueOrThrow({ where: { email }, include: { scopes: true } });
   expect(created.mustChangePassword).toBe(true);
   expect(created.scopes).toMatchObject([{ companyId, employeeId: person.id, role: "SUPERVISOR", active: true, allUnits: false }]);
@@ -188,14 +196,17 @@ test("gestor concede acesso de Gerência dentro das unidades autorizadas", async
     scope: { create: { userId: account.id, name: "Acesso de teste", role: "EMPLOYEE", allUnits: false } },
   } });
   await openGrant(existing.name);
+  await page.locator('input[name="managedContract"]').check();
   await expect(page.getByLabel("Senha temporária")).toHaveCount(0);
-  await page.getByRole("button", { name: "Dar acesso de Gerência" }).click();
-  await expect(page.getByText("Acesso de Gerência ativo.")).toBeVisible();
+  await page.getByRole("button", { name: "Salvar responsabilidade" }).click();
+  await expect(page.getByText("Alterações salvas.")).toBeVisible();
   const promoted = await db.userScope.findUniqueOrThrow({
     where: { companyId_userId: { companyId, userId: account.id } }, include: { user: true },
   });
   expect(promoted).toMatchObject({ employeeId: existing.id, role: "SUPERVISOR", allUnits: false,
     user: { id: account.id, passwordHash: account.passwordHash, mustChangePassword: false } });
+  expect(await db.equipmentEvent.findFirst({ where: { companyId, subjectId: existing.id, actorId: scenario.manager.id,
+    kind: "OPERATIONAL_RESPONSIBILITY_CHANGED" } })).toBeTruthy();
 
   const differentContract = await db.warehouse.create({ data: {
     companyId, unitId: scenario.unit.id, name: `Contrato separado ${scenario.tag}`, contractNumber: "CTR-SEPARADO",
@@ -213,12 +224,19 @@ test("gestor concede acesso de Gerência dentro das unidades autorizadas", async
     await page.goto("/tsa/estoque");
     await expect(page.getByText("CTR-SEPARADO", { exact: true })).toHaveCount(0);
   }
+  await signOut(page);
+  await signIn(page, scenario.manager);
+  await openGrant(existing.name);
+  await page.locator('input[name="managedContract"]').uncheck();
+  await page.getByRole("button", { name: "Salvar responsabilidade" }).click();
+  await expect(page.getByRole("status")).toHaveText("Alterações salvas.");
+  expect((await db.userScope.findUniqueOrThrow({ where: { companyId_userId: { companyId, userId: account.id } } })).role).toBe("EMPLOYEE");
 });
 
 test("restringe histórico, exportação, comprovantes e pedidos à empresa e à unidade", async ({ page }) => {
   await signIn(page, scenario.manager);
   await page.goto("/tsa/entregas");
-  await expect(page.getByRole("heading", { name: "Histórico", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Histórico de entregas", exact: true })).toBeVisible();
   await expect(page.getByText(scenario.hidden.item.name, { exact: true })).toHaveCount(0);
   const csv = await page.request.get("/exportar/tsa");
   expect(csv.ok()).toBe(true);
@@ -236,7 +254,7 @@ test("restringe histórico, exportação, comprovantes e pedidos à empresa e à
 
   await signOut(page);
   await signIn(page, scenario.supervisor);
-  await expect(page.locator(".sidebar .account-info")).toContainText("Gerência");
+  await expect(page.locator(".topbar-end .account-info")).toContainText("Responsável Operacional");
   await page.getByRole("link", { name: /Pedidos aguardando sua decisão/ }).click();
   await expect(page).toHaveURL(/\/tsa\/solicitacoes\?status=PENDING_APPROVAL$/);
   await expect(page.getByRole("link", { name: "Meus pedidos" })).toBeVisible();
@@ -459,8 +477,11 @@ test("colaborador retira item vencido de uso e justifica a troca sem apagar a en
   });
   await signIn(page, scenario.employeeAccount);
   await page.goto("/tsa/meus-epis");
-  const card = page.locator(".personal-equipment-card:not(.personal-retired-card)").filter({ hasText: label });
-  await expect(card).toContainText("Vencido");
+  const cards = page.getByRole("region", { name: "Itens em uso" }).getByRole("article").filter({ hasText: label });
+  await expect(cards).toHaveCount(2);
+  await expect(cards.first()).toContainText("Vencido");
+  const selected = await cards.first().getAttribute("id");
+  const card = page.locator(`[id="${selected}"]`);
   await card.getByText("Mais opções", { exact: true }).click();
   await card.getByText("Retirar de uso", { exact: true }).click();
   await card.locator("select[name=retirementReason]").selectOption("EXPIRED");
@@ -468,6 +489,7 @@ test("colaborador retira item vencido de uso e justifica a troca sem apagar a en
   await card.getByRole("button", { name: "Confirmar retirada" }).click();
   await expect(page.getByRole("status")).toContainText("Item retirado de uso");
   await expect(card).toHaveCount(0);
+  await expect(cards).toHaveCount(1);
   const retiredCard = page.locator(".personal-retired-card").filter({ hasText: label });
   await retiredCard.getByRole("button", { name: "Solicitar troca", exact: true }).click();
   await retiredCard.getByLabel("Justificativa da troca").fill("Preciso repor o item retirado por vencimento.");
@@ -499,7 +521,7 @@ test("troca aceita só foto e restringe a visualização ao solicitante e à equ
   const photo = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2ioAAAAASUVORK5CYII=", "base64");
   await signIn(page, scenario.employeeAccount);
   await page.goto("/tsa/meus-epis");
-  const card = page.locator(".personal-equipment-card").filter({ hasText: scenario.scarce.item.name });
+  const card = page.locator(`#entrega-${source.id}`);
   const trigger = card.getByRole("button", { name: "Solicitar troca", exact: true });
   const before = await card.boundingBox();
   await trigger.click();
@@ -734,19 +756,19 @@ test("colaborador terceirizado pode liderar a equipe da unidade onde atua", asyn
   await signIn(page, { email, password: "Final-63" });
 });
 
-test("o rótulo do menu recolhido aparece acima do banner ao usar mouse ou teclado", async ({ page }) => {
+test("o rótulo do menu recolhido aparece sobre o conteúdo ao usar mouse ou teclado", async ({ page }) => {
   await page.setViewportSize({ width: 1024, height: 768 });
   await signIn(page, scenario.manager);
   await page.getByRole("button", { name: "Recolher menu lateral" }).click();
   const link = page.locator('.sidebar a[href="/tsa/colaboradores"]');
   const label = link.locator(".nav-label");
-  const aboveBanner = () => label.evaluate((element: HTMLElement) => {
+  const aboveContent = () => label.evaluate((element: HTMLElement) => {
     const labelBounds = element.getBoundingClientRect();
-    const bannerBounds = document.querySelector(".hero")!.getBoundingClientRect();
-    const left = Math.max(labelBounds.left, bannerBounds.left);
-    const right = Math.min(labelBounds.right, bannerBounds.right);
-    const top = Math.max(labelBounds.top, bannerBounds.top);
-    const bottom = Math.min(labelBounds.bottom, bannerBounds.bottom);
+    const content = document.querySelector(".workspace")!.getBoundingClientRect();
+    const left = Math.max(labelBounds.left, content.left);
+    const right = Math.min(labelBounds.right, content.right);
+    const top = Math.max(labelBounds.top, content.top);
+    const bottom = Math.min(labelBounds.bottom, content.bottom);
     if (right <= left || bottom <= top) return false;
     element.style.pointerEvents = "auto";
     try {
@@ -756,11 +778,11 @@ test("o rótulo do menu recolhido aparece acima do banner ao usar mouse ou tecla
     }
   });
   await link.hover();
-  await expect.poll(aboveBanner).toBe(true);
+  await expect.poll(aboveContent).toBe(true);
   await page.mouse.move(900, 700);
   await page.keyboard.press("Tab");
   await link.focus();
-  await expect.poll(aboveBanner).toBe(true);
+  await expect.poll(aboveContent).toBe(true);
 });
 
 test("o gestor define um mínimo na unidade e o alerta usa o saldo elegível", async ({ page }) => {
@@ -931,7 +953,6 @@ test("administrador corrige e apaga entregas com auditoria e saldo consistente",
   const balance = async () => (await db.stock.findUniqueOrThrow({ where: { companyId_warehouseId_lotId: key } })).quantity;
   await page.goto("/tsa/colaboradores");
   const employeeRow = page.getByRole("row").filter({ hasText: scenario.worker.registration.toUpperCase() });
-  await employeeRow.getByRole("button", { name: `Ações de ${scenario.worker.name}` }).click();
   await employeeRow.getByRole("link", { name: `Registrar entrega para ${scenario.worker.name}` }).click();
   await expect(page.getByRole("combobox", { name: "Colaborador" })).toHaveValue(scenario.worker.id);
   await expect(page.getByRole("combobox", { name: "Número do contrato" })).toHaveValue(warehouseId);

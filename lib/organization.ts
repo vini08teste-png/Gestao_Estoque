@@ -3,7 +3,7 @@ import type { Role } from "@/generated/prisma/enums";
 export const roles: Record<Role, string> = {
   ADMIN: "Administrador",
   MANAGER: "Gestor",
-  SUPERVISOR: "Gerência",
+  SUPERVISOR: "Responsável Operacional (R.O.)",
   WAREHOUSE: "Operador de estoque",
   EMPLOYEE: "Colaborador",
 };
@@ -14,6 +14,9 @@ export const companyBrands = {
 };
 
 export const inventoryTitle = "Estoque";
+export const personalEquipmentTitle = "Meus EPIs";
+export const personalRequestsTitle = "Meus pedidos";
+export const deliveryHistoryTitle = "Histórico de entregas";
 export const contractNumberLabel = "Número do contrato";
 
 export function employeeCompanyName(company: string, contractorCompany?: string | null) {

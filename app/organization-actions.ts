@@ -80,13 +80,12 @@ export async function saveUnit(companyId: string, id: string | null, _: FormResu
 }
 
 export async function saveEmployee(companyId: string, id: string | null, _: FormResult, data: FormData) {
-  const result = await save(companyId, async (tx, _, scope) => {
+  const result = await save(companyId, async (tx, actor, scope) => {
     const unitId = required(data, "unit", "a unidade");
     const contractId = text(data, "contract") || null;
     if (scope.role === "SUPERVISOR" && (!contractId || !managedContracts(scope).includes(contractId))) {
       throw new FormError("Selecione um contrato que você gerencia.");
     }
-    if (scope.role === "SUPERVISOR" && !contractId) throw new FormError("Vincule seu cadastro a um contrato para cadastrar a equipe.");
     const contractorCompany = text(data, "contractorCompany");
     if (contractorCompany.length > 120) throw new FormError("Informe o nome da empresa com até 120 caracteres.");
     const values = {
@@ -107,26 +106,43 @@ export async function saveEmployee(companyId: string, id: string | null, _: Form
       ] },
       select: { id: true },
     })) throw new FormError("Selecione um contrato ativo da mesma unidade.");
+    const previous = id ? await tx.employee.findUnique({ where: { companyId_id: { companyId, id } }, include: { contractLinks: true } }) : null;
     const person = id ? await tx.employee.update({ where: { companyId_id: { companyId, id } }, data: { ...values, supervisorId: null } }) :
       await tx.employee.create({ data: { companyId, ...values } });
+    if (previous && (previous.unitId !== unitId || previous.contractId !== contractId)) {
+      await organizationEvent(tx, companyId, actor, person.id, "EMPLOYEE_LOCATION_CHANGED", {
+        before: { unitId: previous.unitId, contractId: previous.contractId }, after: { unitId, contractId },
+      });
+    }
     if (canAdminister(scope) && data.has("contractLinks")) {
       const linked = [...new Set([...(contractId ? [contractId] : []), ...data.getAll("additionalContract")
         .filter((value): value is string => typeof value === "string" && Boolean(value))])];
       const managed = new Set(data.getAll("managedContract"));
       if ([...managed].some((value) => typeof value !== "string" || !linked.includes(value))) {
-        throw new FormError("Vincule o contrato antes de marcar Gerência para ele.");
+        throw new FormError("Vincule o contrato antes de marcar responsabilidade operacional para ele.");
       }
       const available = await tx.warehouse.findMany({ where: { companyId, id: { in: linked },
         OR: [{ active: true, unit: { active: true }, contractNumber: { not: null } },
-          { employeeLinks: { some: { employeeId: person.id } } }, { id: contractId ?? "" }] }, select: { id: true } });
+          { employeeLinks: { some: { employeeId: person.id } } }, { id: contractId ?? "" }] },
+        select: { id: true, active: true, unit: { select: { active: true } } } });
       if (available.length !== linked.length) throw new FormError("Selecione contratos disponíveis nesta empresa.");
+      const oldLinks = new Map(previous?.contractLinks.map((link) => [link.warehouseId, link.manages]));
+      if (available.some((contract) => (!contract.active || !contract.unit.active) &&
+        ((managed.has(contract.id) && oldLinks.get(contract.id) !== true) || (values.active && previous?.active === false)))) {
+        throw new FormError("Remova os contratos encerrados ou indisponíveis antes de criar responsabilidades ou reativar o cadastro.");
+      }
+      for (const warehouseId of new Set([...oldLinks.keys(), ...linked])) {
+        const before = oldLinks.get(warehouseId) ?? null;
+        const after = linked.includes(warehouseId) ? managed.has(warehouseId) : null;
+        if (before !== after) await organizationEvent(tx, companyId, actor, person.id, "EMPLOYEE_CONTRACT_CHANGED", { contractId: warehouseId, before, after });
+      }
       await tx.employeeContract.deleteMany({ where: { companyId, employeeId: person.id } });
       if (linked.length) await tx.employeeContract.createMany({ data: linked.map((warehouseId) => ({
         companyId, employeeId: person.id, warehouseId, manages: managed.has(warehouseId),
       })) });
       if (!linked.some((warehouseId) => managed.has(warehouseId))) {
         const supervisor = await tx.userScope.findFirst({ where: { companyId, employeeId: person.id, active: true, role: "SUPERVISOR" } });
-        if (supervisor) throw new FormError("Marque pelo menos um contrato de Gerência ou altere o perfil em Acessos e perfis.");
+        if (supervisor) throw new FormError("Marque pelo menos um contrato de responsabilidade operacional ou altere o perfil em Acessos e perfis.");
       }
     }
   }, id ? canAdminister : canAddEmployees);
@@ -142,6 +158,7 @@ export async function removeEmployee(companyId: string, id: string, mode: "delet
     if (mode === "delete") {
       if (employeeHasDependencies(employee)) throw new FormError("Este cadastro tem vínculos. Reabra a confirmação para desativá-lo.");
       await tx.employee.delete({ where: key });
+      await organizationEvent(tx, companyId, actor, id, "EMPLOYEE_REMOVED", { registration: employee.registration });
       return;
     }
     await tx.employee.update({ where: key, data: { active: false } });
@@ -151,6 +168,10 @@ export async function removeEmployee(companyId: string, id: string, mode: "delet
         data: { active: false },
       });
     }
+    await organizationEvent(tx, companyId, actor, id, "EMPLOYEE_DEACTIVATED", {
+      before: { active: employee.active, accessActive: employee.scope?.active ?? null },
+      after: { active: false, accessActive: employee.scope ? false : null },
+    });
   });
   if (result.success) redirect(`/${companyId}/colaboradores?resultado=${mode === "delete" ? "apagado" : "desativado"}`);
   return result;
@@ -165,46 +186,65 @@ async function createUser(tx: Prisma.TransactionClient, email: string, password:
   });
 }
 
+async function organizationEvent(tx: Prisma.TransactionClient, companyId: string, actorId: string,
+  subjectId: string, kind: string, note: object) {
+  await tx.equipmentEvent.create({ data: { companyId, actorId, subjectId, kind, note: JSON.stringify(note) } });
+}
+
 export async function grantSupervisorAccess(companyId: string, employeeId: string, _: FormResult, data: FormData) {
-  return save(companyId, async (tx, _actor, scope) => {
+  return save(companyId, async (tx, actor, scope) => {
     const employee = await tx.employee.findFirst({
       where: { ...employeesWhere(scope), id: employeeId, active: true },
-      select: { name: true, contractId: true, contractLinks: true, scope: { select: { userId: true, active: true, role: true } } },
+      select: { id: true, name: true, contractId: true, contractLinks: true,
+        scope: { select: { userId: true, active: true, role: true } } },
     });
     if (!employee) throw new FormError("Colaborador ativo indisponível nas suas unidades.");
-    const assigned = employee.contractLinks.filter(({ manages }) => manages).map(({ warehouseId }) => warehouseId);
-    const destinationIds = assigned.length ? assigned : employee.contractId ? [employee.contractId] : [];
-    if (!destinationIds.length || await tx.warehouse.count({ where: { companyId, id: { in: destinationIds },
-      unit: unitsWhere(scope) } }) !== destinationIds.length) {
-      throw new FormError("Marque um contrato de Gerência no cadastro do colaborador.");
+    const access = employee.scope;
+    if (access && (!access.active || !["EMPLOYEE", "SUPERVISOR"].includes(access.role))) {
+      throw new FormError("Revise o perfil desta pessoa em Acessos e perfis.");
     }
-    if (!assigned.length && employee.contractLinks.some(({ warehouseId }) => warehouseId === employee.contractId)) {
-      await tx.employeeContract.update({
-        where: { companyId_employeeId_warehouseId: { companyId, employeeId, warehouseId: destinationIds[0] } },
-        data: { manages: true },
-      });
+    const eligible = await tx.warehouse.findMany({
+      where: { companyId, active: true, unit: { ...unitsWhere(scope), active: true },
+        OR: [{ id: employee.contractId ?? "" }, { employeeLinks: { some: { employeeId } } }] },
+      select: { id: true },
+    });
+    const allowed = new Set(eligible.map(({ id }) => id));
+    const selected = new Set(data.getAll("managedContract"));
+    if ([...selected].some((id) => typeof id !== "string" || !allowed.has(id))) {
+      throw new FormError("Selecione apenas contratos ativos do colaborador nas suas unidades.");
     }
-    if (employee.scope) {
-      const { active, role, userId } = employee.scope;
-      if (active && role === "SUPERVISOR") return;
-      if (!active || role !== "EMPLOYEE") {
-        throw new FormError("Peça a um administrador para revisar o perfil atual desta pessoa.");
-      }
+    const before = new Set(employee.contractLinks.filter(({ manages }) => manages).map(({ warehouseId }) => warehouseId));
+    for (const { id } of eligible) {
+      const after = selected.has(id);
+      if (before.has(id) === after) continue;
+      const key = { companyId, employeeId, warehouseId: id };
+      await tx.employeeContract.upsert({ where: { companyId_employeeId_warehouseId: key },
+        create: { ...key, manages: after }, update: { manages: after } });
+      await organizationEvent(tx, companyId, actor, employeeId, "OPERATIONAL_RESPONSIBILITY_CHANGED",
+        { contractId: id, before: before.has(id), after });
+    }
+    const hasAssignment = selected.size > 0 || [...before].some((id) => !allowed.has(id));
+    if (!access && !hasAssignment) throw new FormError("Selecione pelo menos um contrato para conceder acesso.");
+    const role = hasAssignment ? "SUPERVISOR" : "EMPLOYEE";
+    if (access) {
+      if (role === access.role) return;
       await tx.userScope.update({
-        where: { companyId_userId: { companyId, userId } },
-        data: { role: "SUPERVISOR", allUnits: false, units: { deleteMany: {} } },
+        where: { companyId_userId: { companyId, userId: access.userId } },
+        data: { role, allUnits: false, units: { deleteMany: {} } },
       });
+      await organizationEvent(tx, companyId, actor, employeeId, "ACCESS_CHANGED", { userId: access.userId, before: access.role, after: role });
       return;
     }
     const email = emailAddress(data);
     if (!validEmail(email)) throw new FormError("Informe um e-mail válido.");
     if (await tx.user.findUnique({ where: { email }, select: { id: true } })) {
-      throw new FormError("Este e-mail já tem uma conta. Peça a um administrador para revisar o vínculo.");
+      throw new FormError("Este e-mail já tem uma conta. Revise o vínculo em Acessos e perfis.");
     }
     const user = await createUser(tx, email, data.get("password"));
     await tx.userScope.create({
-      data: { companyId, userId: user.id, employeeId, name: employee.name, role: "SUPERVISOR", allUnits: false },
+      data: { companyId, userId: user.id, employeeId, name: employee.name, role, allUnits: false },
     });
+    await organizationEvent(tx, companyId, actor, employeeId, "ACCESS_CHANGED", { userId: user.id, before: null, after: role });
   }, canGrantSupervisorAccess);
 }
 
@@ -231,17 +271,23 @@ export async function saveUser(companyId: string, id: string | null, _: FormResu
       throw new FormError("Selecione um colaborador desta empresa.");
     }
     if (role === "SUPERVISOR" && active && !employee?.contractLinks.some(({ manages }) => manages)) {
-      if (!employee?.contractId) throw new FormError("Marque um contrato de Gerência no cadastro do colaborador.");
-      await tx.employeeContract.updateMany({
-        where: { companyId, employeeId: employee.id, warehouseId: employee.contractId }, data: { manages: true },
-      });
+      if (!employee?.contractId) throw new FormError("Marque um contrato de responsabilidade operacional no cadastro do colaborador.");
+      const key = { companyId, employeeId: employee.id, warehouseId: employee.contractId };
+      const available = await tx.warehouse.findFirst({ where: { companyId, id: key.warehouseId, active: true, unit: { active: true } } });
+      if (!available) throw new FormError("Selecione um contrato ativo para o R.O.");
+      await tx.employeeContract.upsert({ where: { companyId_employeeId_warehouseId: key }, create: { ...key, manages: true }, update: { manages: true } });
+      await organizationEvent(tx, companyId, actor, employee.id, "OPERATIONAL_RESPONSIBILITY_CHANGED",
+        { contractId: key.warehouseId, before: false, after: true });
     }
     const values = { name, role, active, allUnits, employeeId };
     if (id) {
+      const before = await tx.userScope.findUniqueOrThrow({ where: { companyId_userId: { companyId, userId: id } },
+        select: { role: true, active: true, allUnits: true, employeeId: true, units: { select: { unitId: true } } } });
       await tx.userScope.update({
         where: { companyId_userId: { companyId, userId: id } },
         data: { ...values, units: { deleteMany: {}, createMany: { data: unitIds.map((unitId) => ({ unitId })) } } },
       });
+      await organizationEvent(tx, companyId, actor, id, "ACCESS_CHANGED", { before, after: { ...values, unitIds } });
       return;
     }
     const email = emailAddress(data);
@@ -253,6 +299,7 @@ export async function saveUser(companyId: string, id: string | null, _: FormResu
     await tx.userScope.create({
       data: { companyId, userId: user.id, ...values, units: { createMany: { data: unitIds.map((unitId) => ({ unitId })) } } },
     });
+    await organizationEvent(tx, companyId, actor, user.id, "ACCESS_CHANGED", { before: null, after: { ...values, unitIds } });
   });
   return finishSave(result, data, `/${companyId}/usuarios`);
 }
@@ -260,7 +307,8 @@ export async function saveUser(companyId: string, id: string | null, _: FormResu
 export async function removeUserAccess(companyId: string, userId: string, _: FormResult) {
   const result = await save(companyId, async (tx, actor) => {
     if (actor === userId) throw new FormError("Outro administrador precisa remover o seu acesso.");
-    await tx.userScope.delete({ where: { companyId_userId: { companyId, userId } } });
+    const before = await tx.userScope.delete({ where: { companyId_userId: { companyId, userId } } });
+    await organizationEvent(tx, companyId, actor, userId, "ACCESS_REMOVED", { before, after: null });
   });
   if (result.success) redirect(`/${companyId}/usuarios?resultado=apagado`);
   return result;

@@ -3,9 +3,10 @@ import type { Prisma } from "@/generated/prisma/client";
 import { canAdminister, type AccessScope } from "./auth";
 import { db } from "./db";
 import { employeesWhere, managedContracts, unitsWhere } from "./directory";
+import { remainingItemQuantity } from "./equipment";
 
 export const handlesStock = (scope: AccessScope) => canAdminister(scope) || scope.role === "MANAGER" ||
-  scope.role === "WAREHOUSE" || (scope.role === "SUPERVISOR" && scope.employee?.active === true);
+  scope.role === "WAREHOUSE" || (scope.role === "SUPERVISOR" && scope.employee?.active === true && managedContracts(scope).length > 0);
 export const hasPersonalEquipment = (scope: AccessScope) => scope.employee?.active === true;
 export const canSetStockMinimum = (scope: AccessScope) => canAdminister(scope) || scope.role === "MANAGER";
 
@@ -43,8 +44,17 @@ export function operationalDeliveryWhere(scope: AccessScope): Prisma.DeliveryWhe
 }
 
 export const deliveriesAwaitingReceipt = {
-  warehouseId: { not: null }, receipt: null, returnedQuantity: { lt: db.delivery.fields.quantity },
+  warehouseId: { not: null }, receipt: null, retirement: null, returnedQuantity: { lt: db.delivery.fields.quantity },
 } satisfies Prisma.DeliveryWhereInput;
+
+export async function pendingReceiptWhere(scope: Prisma.DeliveryWhereInput): Promise<Prisma.DeliveryWhereInput> {
+  const adjusted = await db.delivery.findMany({
+    where: { AND: [scope, deliveriesAwaitingReceipt, { replacedWithoutReturn: { gt: 0 } }] },
+    select: { id: true, quantity: true, returnedQuantity: true, replacedWithoutReturn: true },
+  });
+  const finished = adjusted.filter((row) => !remainingItemQuantity(row)).map(({ id }) => id);
+  return { AND: [scope, deliveriesAwaitingReceipt, ...(finished.length ? [{ id: { notIn: finished } }] : [])] };
+}
 
 export function deliveryCorrectionFields(delivery: {
   warehouseId: string | null; requestId: string | null; retirement: object | null; proof: object | null;

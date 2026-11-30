@@ -9,28 +9,26 @@ import { EmployeeContractFields } from "@/components/employee-contract-fields";
 import { Alerts, Dashboard, Reports } from "@/components/reporting-pages";
 import { RowActions } from "@/components/row-actions";
 import { TeamOverview } from "@/components/team-overview";
+import { PageHeading as Heading } from "@/components/ui/page-heading";
 import { sections, Workspace, type Section } from "@/components/workspace";
 import { canAdminister, requireScope, type AccessScope } from "@/lib/auth";
 import { db } from "@/lib/db";
-import { canAddEmployees, canGrantSupervisorAccess, contractIdentity, contractStockWhere, employeeContractLinksSelect, employeeHasDependencies, employeeRemovalSelect, employeesWhere, managedContracts, unitsWhere } from "@/lib/directory";
+import { canAddEmployees, canGrantSupervisorAccess, contractIdentity, contractStockWhere, employeeContractsWhere, employeeContractLinksSelect, employeeHasDependencies, employeeRemovalSelect, employeesWhere, managedContracts, unitsWhere } from "@/lib/directory";
 import { companyBrands, employeeCompanyName, isCompany, roles } from "@/lib/organization";
 import { passwordLength } from "@/lib/password";
 import type { Role } from "@/generated/prisma/enums";
 
 type Query = { [key: string]: string | string[] | undefined };
 
-function Heading({ title, description, action }: { title: string; description?: string; action?: ReactNode }) {
-  return <header className="page-heading"><div><h1>{title}</h1>{description && <p>{description}</p>}</div>{action}</header>;
-}
-
-function Table({ label, columns, rows }: { label: string; columns: string[]; rows: ReactNode[][] }) {
+function Table({ label, columns, rows, mobile = false }: { label: string; columns: string[]; rows: ReactNode[][]; mobile?: boolean }) {
   return (
     <section className="panel">
       {rows.length ? (
-        <div className="table-scroll" tabIndex={0} role="region" aria-label={label}>
-          <table aria-label={label}>
-            <thead><tr>{columns.map((column) => <th key={column} scope="col">{column}</th>)}</tr></thead>
-            <tbody>{rows.map(([key, ...cells]) => <tr key={String(key)}>{cells.map((cell, index) => <td key={index}>{cell}</td>)}</tr>)}</tbody>
+        <div className={`table-scroll${mobile ? " records-mobile-cards" : ""}`} tabIndex={0} role="region" aria-label={label}>
+          <table aria-label={label} role={mobile ? "table" : undefined}>
+            <thead role={mobile ? "rowgroup" : undefined}><tr role={mobile ? "row" : undefined}>{columns.map((column) => <th key={column} scope="col">{column}</th>)}</tr></thead>
+            <tbody role={mobile ? "rowgroup" : undefined}>{rows.map(([key, ...cells]) => <tr key={String(key)} role={mobile ? "row" : undefined}>{cells.map((cell, index) =>
+              <td key={index} role={mobile ? "cell" : undefined}>{mobile ? <><span className="records-mobile-label" aria-hidden="true">{columns[index]}</span><div>{cell}</div></> : cell}</td>)}</tr>)}</tbody>
           </table>
         </div>
       ) : <p className="empty">Nenhum registro encontrado.</p>}
@@ -130,30 +128,39 @@ async function Employees({ scope, edit, supervisorAccess, query, status, filters
     if (!canGrantSupervisorAccess(scope)) notFound();
     const person = await db.employee.findFirst({
       where: { ...employeesWhere(scope), id: supervisorAccess, active: true },
-      select: { id: true, name: true, contractId: true, contractLinks: { select: { manages: true } }, unit: { select: { name: true } }, scope: { select: { active: true, role: true } } },
+      select: { id: true, name: true, contractId: true, contractLinks: { select: { warehouseId: true, manages: true } }, unit: { select: { name: true } }, scope: { select: { active: true, role: true } } },
     });
     if (!person) notFound();
+    const options = await db.warehouse.findMany({
+      where: { companyId, ...employeeContractsWhere(person), active: true, unit: { ...unitsWhere(scope), active: true } },
+      select: contractIdentity, orderBy: { name: "asc" },
+    });
     return <>
-      <Heading title="Acesso de Gerência" description={`${person.name} · ${person.unit.name}`} />
-      <Editor title="Perfil de acesso" base={base}>
-        {!person.contractId && !person.contractLinks.some(({ manages }) => manages) ? (
-          <p className="empty">Vincule o colaborador a um contrato antes de conceder acesso de Gerência.</p>
-        ) : person.scope?.active && person.scope.role === "SUPERVISOR" ? (
-          <p className="empty" role="status">Acesso de Gerência ativo.</p>
-        ) : person.scope && (!person.scope.active || person.scope.role !== "EMPLOYEE") ? (
-          <p className="empty">Peça a um administrador para revisar o perfil atual desta pessoa.</p>
-        ) : (
-          <ActionForm key={person.id} action={grantSupervisorAccess.bind(null, companyId, person.id)} label="Dar acesso de Gerência">
-            {person.scope ? <p>A pessoa continuará usando o mesmo e-mail e a mesma senha.</p> :
-              <div className="form-grid">
+      <Heading title="Responsabilidade operacional" description={`${person.name} · ${person.unit.name}`} />
+      <Editor title="Contratos sob responsabilidade" base={base}>
+        {!options.length ? <p className="empty">Nenhum contrato ativo deste colaborador está no seu escopo.</p> :
+          person.scope && (!person.scope.active || !["EMPLOYEE", "SUPERVISOR"].includes(person.scope.role)) ? (
+            <p className="empty">Revise o perfil desta pessoa em Acessos e perfis.</p>
+          ) : (
+            <ActionForm key={person.id} action={grantSupervisorAccess.bind(null, companyId, person.id)} label="Salvar responsabilidade">
+              <fieldset className="inline-item-fields">
+                <legend>Responsável Operacional (R.O.)</legend>
+                {options.map((contract) => <label key={contract.id} className="check">
+                  <input type="checkbox" name="managedContract" value={contract.id} defaultChecked={
+                    person.contractLinks.some((link) => link.warehouseId === contract.id && link.manages)
+                  } />
+                  {contract.contractNumber ?? "Contrato sem número"} · {contract.unit.name}
+                </label>)}
+              </fieldset>
+              {!person.scope && <div className="form-grid">
                 <label className="field">E-mail de acesso<input name="email" type="email" maxLength={254} autoComplete="off" required /></label>
                 <label className="field">Senha temporária<input name="password" type="password" autoComplete="new-password"
                   minLength={passwordLength.min} maxLength={passwordLength.max} required />
                   <small>A pessoa deverá criar uma nova senha no primeiro acesso.</small>
                 </label>
               </div>}
-          </ActionForm>
-        )}
+            </ActionForm>
+          )}
       </Editor>
     </>;
   }
@@ -190,8 +197,7 @@ async function Employees({ scope, edit, supervisorAccess, query, status, filters
                 </div>
                 <EmployeeContractFields units={units} contracts={contracts} initialUnit={current?.unitId ?? soleManaged?.unitId ?? ""}
                   initialContract={current?.contractId ?? soleManaged?.id ?? ""} fixedContract={Boolean(soleManaged)}
-                  links={admin ? (current?.contractLinks.length ? current.contractLinks :
-                    current?.contractId ? [{ warehouseId: current.contractId, manages: true }] : []) : undefined} />
+                  links={admin ? current?.contractLinks ?? [] : undefined} />
                 <TextField name="jobTitle" label="Função" value={current?.jobTitle} />
               </div>
               <ActiveField active={current?.active} />
@@ -235,13 +241,16 @@ async function Employees({ scope, edit, supervisorAccess, query, status, filters
       )}
       {scope.role === "SUPERVISOR" && !managedContracts(scope).length && <p className="feedback">Peça a um administrador para vincular seu cadastro a um contrato.</p>}
       {team ? <TeamOverview scope={scope} people={people} search={query} status={status} filters={filters} /> :
-      <Table label={title} columns={["Matrícula", "Nome", "Empresa", "Unidade", "Contrato", "Função", "Situação", ...(admin ? ["Ação"] : [])]}
-        rows={people.map((person) => [person.id, person.registration, person.name, employeeCompanyName(scope.company.name, person.contractorCompany), person.unit.name,
+      <Table label={title} mobile columns={["Colaborador", "Função", "Empresa", "Unidade", "Contrato", "Situação", ...(admin ? ["Ação"] : [])]}
+        rows={people.map((person) => [person.id, <>{person.name}<small className="stock-item-meta">Matrícula {person.registration}</small></>, person.jobTitle, employeeCompanyName(scope.company.name, person.contractorCompany), person.unit.name,
           [...new Set([person.contract?.contractNumber, ...person.contractLinks.map(({ warehouse }) => warehouse.contractNumber)].filter(Boolean))].join(", ") || "—",
-          person.jobTitle, <Status active={person.active} />,
-          ...(admin ? [<RowActions id={`employee-actions-${person.id}`} label={`Ações de ${person.name}`}>
-              {person.active && <Link className="text-action" aria-label={`Registrar entrega para ${person.name}`}
-                href={`/${companyId}/entregas?edit=novo&colaborador=${encodeURIComponent(person.id)}`}>Registrar entrega</Link>}
+          <Status active={person.active} />,
+          ...(admin ? [<div className="operation-actions row-operational-actions">
+            {person.active && <Link className="text-action" aria-label={`Registrar entrega para ${person.name}`}
+              href={`/${companyId}/entregas?edit=novo&colaborador=${encodeURIComponent(person.id)}`}>Registrar entrega</Link>}
+            <RowActions id={`employee-actions-${person.id}`} label={`Ações de ${person.name}`}>
+              <Link className="text-action" href={`/${companyId}/entregas?q=${encodeURIComponent(person.registration)}`}>Ver histórico</Link>
+              <Link className="text-action" href={`/${companyId}/relatorios?tipo=ficha&colaborador=${encodeURIComponent(person.id)}`}>Abrir ficha individual</Link>
               <EditLink base={base} id={person.id} label={person.name} />
               <Link className="text-action" aria-label={`Configurar acesso de ${person.name}`}
                 href={`/${companyId}/usuarios?${person.scope ? `edit=${encodeURIComponent(person.scope.userId)}` :
@@ -251,7 +260,11 @@ async function Employees({ scope, edit, supervisorAccess, query, status, filters
               {person.scope?.userId !== viewerId && <Link className="text-action danger" href={`${base}?apagar=${encodeURIComponent(person.id)}`}>
                 Apagar colaborador
               </Link>}
-          </RowActions>] : [])])} />}
+              {person.active && (person.contractId || person.contractLinks.length > 0) &&
+                (!person.scope || (person.scope.active && ["EMPLOYEE", "SUPERVISOR"].includes(person.scope.role))) &&
+                <Link className="text-action" href={`${base}?encarregado=${encodeURIComponent(person.id)}`}>Gerenciar responsabilidade operacional</Link>}
+            </RowActions>
+          </div>] : [])])} />}
     </>
   );
 }
@@ -349,7 +362,7 @@ async function Users({ scope, edit, viewerId, profile, employeeId, remove, remov
           <p>Em <strong>Colaboradores</strong>, use <strong>Configurar acesso</strong> na linha da pessoa. Informe o e-mail de login e escolha o perfil.</p>
           <dl>{(["WAREHOUSE", "SUPERVISOR", "MANAGER"] as const).map((role) => <div key={role}>
             <dt>{roles[role]}</dt><dd>{role === "WAREHOUSE" ? "Marque as unidades na edição do acesso."
-              : role === "SUPERVISOR" ? "O perfil acompanha a equipe do contrato vinculado ao colaborador." : "Marque as unidades que o gestor acompanha."}</dd>
+              : role === "SUPERVISOR" ? "O acesso cobre os contratos sob responsabilidade da pessoa." : "Marque as unidades que o gestor acompanha."}</dd>
           </div>)}</dl>
         </div>
       </details>
@@ -398,6 +411,10 @@ export default async function CompanyPage({ params, searchParams }: {
   const query = typeof search.q === "string" ? search.q.trim().slice(0, 80) : "";
   const status = search.status === "ativo" || search.status === "inativo" ? search.status : "";
   const companies = viewer.scopes.map((entry) => entry.company);
+  const team = section === "colaboradores" && !edit && (scope.role === "MANAGER" || scope.role === "SUPERVISOR");
+  const unitId = (team || section === "estoque" || section === "alertas" || section === "relatorios") && typeof search.unidade === "string" ? search.unidade : undefined;
+  const contract = search.contrato ?? (section === "estoque" ? search.almoxarifado : undefined);
+  const contractId = (team || section === "estoque") && typeof contract === "string" ? contract : undefined;
   const content = {
     dashboard: <Dashboard scope={scope} />,
     unidades: <Units scope={scope} edit={edit} />,
@@ -409,7 +426,9 @@ export default async function CompanyPage({ params, searchParams }: {
       employeeId={typeof search.colaborador === "string" ? search.colaborador : ""} />,
     empresa: <Company scope={scope} />,
     epis: <Catalog scope={scope} edit={edit} />,
-    estoque: <Inventory scope={scope} operation={typeof search.acao === "string" ? search.acao : ""} registered={search.entrada === "1"}
+    contratos: <Inventory scope={scope} viewerId={viewer.id} operation="" contractsOnly />,
+    estoque: <Inventory scope={scope} viewerId={viewer.id} query={search} operation={typeof search.acao === "string" ? search.acao : ""} registered={search.entrada === "1"}
+      lotId={typeof search.lote === "string" ? search.lote : ""} feedback={search.encerrado === "1" ? "Contrato encerrado." : search.alterado === "1" ? "Quantidade ajustada." : ""}
       warehouseId={typeof search.contrato === "string" ? search.contrato : typeof search.almoxarifado === "string" ? search.almoxarifado : ""} />,
     entregas: <Deliveries scope={scope} query={search} create={edit === "novo"} paper={edit === "ficha"}
       correction={edit !== "novo" && edit !== "ficha" ? edit : ""}
@@ -427,5 +446,5 @@ export default async function CompanyPage({ params, searchParams }: {
     "regras-aprovacao": <Rules scope={scope} />,
     "itens-esperados": <ExpectedItems scope={scope} />,
   };
-  return <Workspace scope={scope} companies={companies} section={section}>{content[section]}</Workspace>;
+  return <Workspace scope={scope} companies={companies} section={section} unitId={unitId} contractId={contractId}>{content[section]}</Workspace>;
 }

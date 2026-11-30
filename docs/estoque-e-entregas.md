@@ -39,7 +39,7 @@ Em uma transação, o sistema dá baixa no saldo, registra a entrega, grava a mo
 
 Em **Histórico → Registrar entregas anteriores**, escolha o colaborador e o item. Use **Cadastrar novo item** quando necessário. Informe a quantidade e a data original. O comprovante é opcional. **Salvar e continuar** mantém a tela aberta com o colaborador e a data selecionados.
 
-O registro aparece em **Itens em uso** com a indicação **Entrega anterior**. O sistema preserva o saldo do estoque e registra o responsável pelo lançamento.
+O registro aparece em **Registros anteriores a conferir**. O sistema preserva o saldo do estoque e registra o responsável pelo lançamento.
 
 ## Corrigir o Histórico
 
@@ -53,8 +53,10 @@ As correções de quantidade ajustam o estoque quando a entrega teve baixa. Se o
 
 ## Confirmar o recebimento
 
-O operador registra a saída. Em seguida, o destinatário abre **Meus itens → Aguardando confirmação** e clica em **Confirmo que recebi**. O sistema registra a pessoa e a data/hora da confirmação. Essa ação é feita separadamente e mantém o saldo já registrado na entrega.
+O operador registra a saída. Em seguida, o destinatário abre **Meus EPIs → Aguardando confirmação** e clica em **Confirmo que recebi**. O sistema registra a pessoa e a data/hora da confirmação. Essa ação é feita separadamente e mantém o saldo já registrado na entrega.
 
-**Itens em uso** mostra, por item, o registro mais recente entre entregas confirmadas e fichas de papel, desde que continue em uso. Uma nova entrega fica pendente enquanto aguarda a confirmação do destinatário. O histórico pessoal guarda também entregas anteriores e retiradas. O comprovante fica disponível no histórico para quem tem acesso à entrega.
+**Itens em uso** soma as unidades acompanhadas, descontando devoluções, substituições sem devolução e retiradas de uso. Uma entrega com baixa fica pendente enquanto aguarda a confirmação do destinatário. O histórico pessoal guarda os lançamentos individuais, e os registros anteriores sem situação atual verificada aparecem para conferência. O comprovante fica disponível no histórico para quem tem acesso à entrega.
+
+Para correção de saldo, transferência entre contratos e encerramento, consulte a [refatoração das regras operacionais](refatoracao-operacional.md).
 
 [Voltar ao índice](README.md)

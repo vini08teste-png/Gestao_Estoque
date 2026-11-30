@@ -51,10 +51,10 @@ export function EmployeeContractFields({ units, contracts, initialUnit, initialC
         </label>
         <label className="check">
           <input type="checkbox" name="managedContract" value={contract.id} defaultChecked={links.some(({ warehouseId, manages }) => warehouseId === contract.id && manages)} />
-          Gerência no contrato {contract.contractNumber}
+          R.O. no contrato {contract.contractNumber}
         </label>
       </div>)}
-      <small>A permissão por contrato é aplicada quando a conta tem o perfil Gerência.</small>
+      <small>A permissão por contrato é aplicada quando a conta tem o perfil Responsável Operacional.</small>
     </fieldset>}
   </>;
 }

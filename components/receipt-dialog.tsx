@@ -15,13 +15,13 @@ export function ReceiptDialog({ action, fingerprint, title, consent, content, lo
   const [result, submit, pending] = useActionState(action, {});
   return <>
     <button type="button" className="button primary" onClick={() => dialog.current?.showModal()}>Confirmar recebimento</button>
-    <dialog ref={dialog} className="receipt-dialog panel" aria-labelledby={headingId}
+    <dialog ref={dialog} className="ui-dialog receipt-dialog panel" aria-labelledby={headingId}
       onClose={() => setAccepted(false)} onCancel={(event) => { if (pending) event.preventDefault(); }}>
       <form action={submit}>
-        <header className="receipt-dialog-heading">{logo}<div><h2 id={headingId}>{title}</h2>
+        <header className="ui-dialog-heading receipt-dialog-heading">{logo}<div><h2 id={headingId}>{title}</h2>
           <p>{employee.name} · Matrícula {employee.registration}</p></div></header>
-        <div className="receipt-dialog-content" tabIndex={0}>
-          <p className="feedback">Termo de demonstração</p>
+        <div className="ui-dialog-content receipt-dialog-content" tabIndex={0}>
+          <p className="feedback info">Termo de demonstração</p>
           <p className="receipt-term-text">{content}</p>
           <h3>Equipamentos desta entrega</h3>
           <dl className="delivery-summary">
@@ -31,7 +31,7 @@ export function ReceiptDialog({ action, fingerprint, title, consent, content, lo
             <div><dt>Data da entrega</dt><dd>{item.date}</dd></div>
           </dl>
         </div>
-        <footer className="receipt-dialog-footer">
+        <footer className="ui-dialog-footer receipt-dialog-footer">
           <input type="hidden" name="receiptPreview" value={fingerprint} />
           <label className="check"><input type="checkbox" name="acceptReceipt" checked={accepted} required
             onChange={(event) => setAccepted(event.target.checked)} />{consent}</label>

@@ -21,6 +21,11 @@ type StockBalance = {
   largestWarehouse: number;
 };
 
+export function requestStockAvailability(balances: Map<string, StockBalance>, row: { unitId: string; contractId: string | null; equipmentId: string; quantity: number }) {
+  const key = row.contractId ? contractBalanceKey(row.contractId, row.equipmentId) : stockKey(row.unitId, row.equipmentId);
+  return requestAvailability(balances.get(key), row.quantity, Boolean(row.contractId));
+}
+
 export async function stockBalances(scope: AccessScope, unitIds: string[] = [], equipmentIds: string[] = [], personal = false, byContract = false) {
   const today = todayInBrazil();
   const unitAccess = personal ? { id: { in: unitIds.length ? unitIds : [scope.employee?.unitId ?? ""] } } : unitsWhere(scope);

@@ -15,22 +15,12 @@ export const retirementLabels: Record<RetirementReason, string> = {
   OTHER: "Outro motivo",
 };
 
-type DeliveredItem = { equipmentId: string; warehouseId?: string | null; historicalContractId?: string | null; contractNumber?: string | null };
-
-export function latestByItem<T extends DeliveredItem>(deliveries: T[]) {
-  const seen = new Set<string>();
-  return deliveries.filter((row) => {
-    const contract = row.warehouseId ?? row.historicalContractId;
-    const key = JSON.stringify([row.equipmentId, contract ?? null, contract ? null : row.contractNumber ?? null]);
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
+export function itemsInUse<T extends { quantity: number; returnedQuantity: number; replacedWithoutReturn?: number; retirement: object | null }>(deliveries: T[]) {
+  return deliveries.filter((row) => !row.retirement && remainingItemQuantity(row) > 0);
 }
 
-export function itemsInUse<T extends DeliveredItem & { quantity: number; returnedQuantity: number; retirement: object | null }>(deliveries: T[]) {
-  const latest = new Set(latestByItem(deliveries));
-  return deliveries.filter((row) => !row.retirement && row.returnedQuantity < row.quantity && (latest.has(row) || row.returnedQuantity > 0));
+export function remainingItemQuantity(row: { quantity: number; returnedQuantity: number; replacedWithoutReturn?: number }) {
+  return Math.max(0, row.quantity - row.returnedQuantity - (row.replacedWithoutReturn ?? 0));
 }
 
 const dayFormat = new Intl.DateTimeFormat("pt-BR", { timeZone: "UTC" });
@@ -48,3 +38,14 @@ export function plusDays(date: Date, days: number) {
   return result;
 }
 export const jobTitleKey = (value: string) => value.trim().normalize("NFC").toLocaleLowerCase("pt-BR").replace(/\s+/g, " ");
+
+export function expectedByRole<T extends { equipmentId: string; quantity: number; jobTitle: string }>(rules: T[], jobTitle: string) {
+  const result = new Map<string, T>();
+  const job = jobTitleKey(jobTitle);
+  for (const rule of rules) {
+    if ((!rule.jobTitle || rule.jobTitle === job) && rule.quantity > (result.get(rule.equipmentId)?.quantity ?? 0)) {
+      result.set(rule.equipmentId, rule);
+    }
+  }
+  return [...result.values()];
+}

@@ -29,9 +29,9 @@ export function AccessScopeFields({ employees, companyName, units, defaults }: {
           {employees.map((person) => <option key={person.id} value={person.id}>
             {person.name} · {employeeCompanyName(companyName, person.contractorCompany)} · {person.unit.name}</option>)}
         </select>
-        <small>{role === "SUPERVISOR" ? "A pessoa acompanha a equipe do contrato vinculado ao seu cadastro."
+        <small>{role === "SUPERVISOR" ? "A pessoa acompanha as equipes dos contratos sob sua responsabilidade."
           : role === "EMPLOYEE" ? "Usa a unidade do cadastro para abrir pedidos pessoais."
-          : "Vincule o cadastro da pessoa para liberar Meus itens e os pedidos pessoais."}</small>
+          : "Vincule o cadastro da pessoa para liberar Meus EPIs e os pedidos pessoais."}</small>
       </label>
     </div>
     {chooseUnits && <fieldset className="unit-choices">

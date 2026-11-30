@@ -38,6 +38,7 @@ export function receiptPreview(companyId: string, term: ReceiptTerm, delivery: {
   deliveredAt: Date;
   quantity: number;
   returnedQuantity: number;
+  replacedWithoutReturn?: number;
   employee: { id: string; name: string; registration: string };
   equipment: { id: string; name: string; certificate: string | null };
 }) {
@@ -45,7 +46,7 @@ export function receiptPreview(companyId: string, term: ReceiptTerm, delivery: {
     companyId, deliveryId: delivery.id,
     employee: { id: delivery.employee.id, name: delivery.employee.name, registration: delivery.employee.registration },
     items: [{ id: delivery.equipment.id, description: delivery.equipment.name, certificate: delivery.equipment.certificate,
-      quantity: delivery.quantity - delivery.returnedQuantity, deliveredAt: delivery.deliveredAt.toISOString().slice(0, 10) }],
+      quantity: delivery.quantity - delivery.returnedQuantity - (delivery.replacedWithoutReturn ?? 0), deliveredAt: delivery.deliveredAt.toISOString().slice(0, 10) }],
     term, consent: receiptConsent,
   };
 }

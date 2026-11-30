@@ -18,7 +18,7 @@ export function ReplacementDialog({ action, item, quantity, contracts, selected 
 
   return <>
     <button type="button" className="button" onClick={() => dialog.current?.showModal()}>Solicitar troca</button>
-    <dialog ref={dialog} className="panel replacement-dialog" aria-labelledby={title}
+    <dialog ref={dialog} className="panel ui-dialog" aria-labelledby={title}
       onCancel={(event) => { if (pending) event.preventDefault(); }}>
       <form action={submit} onSubmit={(event) => {
         event.preventDefault();
@@ -26,11 +26,11 @@ export function ReplacementDialog({ action, item, quantity, contracts, selected 
         const data = new FormData(event.currentTarget);
         startTransition(() => submit(data));
       }}>
-        <header className="replacement-dialog-heading">
+        <header className="ui-dialog-heading">
           <h2 id={title}>Solicitar troca</h2>
           <p>{item}</p>
         </header>
-        <div className="replacement-dialog-content">
+        <div className="ui-dialog-content replacement-dialog-fields-stack">
           <div className="replacement-dialog-fields">
             <label className="field">Contrato
               {contracts.length === 1 ? <>
@@ -52,7 +52,7 @@ export function ReplacementDialog({ action, item, quantity, contracts, selected 
           <ReplacementPhotoField />
           <p className="replacement-dialog-note">Entregue o item antigo para descarte ao receber a substituição.</p>
         </div>
-        <footer className="replacement-dialog-footer">
+        <footer className="ui-dialog-footer">
           {result.error && <p className="feedback error" role="alert">{result.error}</p>}
           <div className="operation-actions">
             <button className="button" type="button" disabled={pending} onClick={() => dialog.current?.close()}>Cancelar</button>

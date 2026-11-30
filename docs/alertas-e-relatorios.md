@@ -43,6 +43,6 @@ Os perfis Gestor, Gerência, Operador de estoque e Administrador podem consultar
 
 Para a ficha, selecione **Ficha individual de EPI**, escolha o colaborador e clique em **Gerar ficha**. Os botões de impressão e PDF abrem o diálogo do navegador em A4 paisagem. As datas de devolução aparecem quando registradas. O número do contrato vem do estoque vinculado ou do registro de entrega anterior. Os campos sem dados ficam em branco na ficha.
 
-O painel e **Meus itens** destacam recebimentos pendentes de entregas que ainda não foram retiradas de uso. O relatório de **Pendências** inclui entregas sem confirmação pelo registro de recebimento, inclusive quando já existe uma retirada. Use o histórico pessoal para conferir essa situação.
+O painel e **Meus EPIs** destacam recebimentos pendentes de entregas que ainda não foram retiradas de uso. O relatório de **Pendências** usa o escopo da operação para listar entregas que aguardam confirmação. Use o histórico pessoal para consultar os demais registros.
 
 [Voltar ao índice](README.md)

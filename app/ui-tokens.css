@@ -1,0 +1,41 @@
+:root {
+  --canvas: #f4f6fa;
+  --surface: #fff;
+  --text: #20283a;
+  --muted: #55627a;
+  --line: #dce2eb;
+  --control-line: #8996aa;
+  --subtle: #f6f8fb;
+  --sidebar: #1c2230;
+  --focus: #2857a7;
+
+  --brand: #a51e22;
+  --brand-hover: #76161c;
+  --brand-tint: #faebed;
+
+  --success: #176044;
+  --success-bg: #e6f4ec;
+  --warning: #7d4b0c;
+  --warning-bg: #fff1d8;
+  --critical: #8c2539;
+  --critical-bg: #fae9ed;
+  --info: #254a87;
+  --info-bg: #e9f0fc;
+  --neutral: #46536a;
+  --neutral-bg: #edf0f5;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --radius-control: 8px;
+  --radius-panel: 12px;
+  --shadow-panel: 0 2px 4px #18263d0a;
+}
+
+[data-company="lynx"] {
+  --brand: #303d82;
+  --brand-hover: #20295f;
+  --brand-tint: #eceefa;
+}

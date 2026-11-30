@@ -3,7 +3,7 @@ import type { Prisma } from "@/generated/prisma/client";
 import type { AccessScope } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { contractStockWhere, employeesWhere, unitsWhere } from "@/lib/directory";
-import { deliveriesAwaitingReceipt, operationalDeliveryWhere, ownEmployeeId, personalDeliveryWhere, requestWhere } from "@/lib/equipment-access";
+import { operationalDeliveryWhere, ownEmployeeId, pendingReceiptWhere, personalDeliveryWhere, requestWhere } from "@/lib/equipment-access";
 import { brazilDay, formatDay, plusDays, requestLabels, todayInBrazil } from "@/lib/equipment";
 import { contractNumberLabel } from "@/lib/organization";
 import { historicalReceiptLabel, receiptSignaturePath } from "@/lib/receipt-signature";
@@ -146,11 +146,13 @@ export async function listDeadlines(scope: AccessScope, {
   return result.sort((a, b) => a.due.getTime() - b.due.getTime() || a.equipment.localeCompare(b.equipment, "pt-BR"));
 }
 
-function deliveredItems(scope: AccessScope, filters: Filters, kind: ReportKind | typeof individualReport, employeeId?: string) {
+async function deliveredItems(scope: AccessScope, filters: Filters, kind: ReportKind | typeof individualReport, employeeId?: string) {
+  const access = unitDeliveryWhere(scope, filters.unit);
+  const period = { deliveredAt: { gte: filters.begin, lte: filters.end } };
+  const deliveryScope = { AND: [access, period] };
   return db.delivery.findMany({
     where: { AND: [
-      unitDeliveryWhere(scope, filters.unit), { deliveredAt: { gte: filters.begin, lte: filters.end } },
-      ...(kind === "pendencias" ? [deliveriesAwaitingReceipt] : []),
+      kind === "pendencias" ? await pendingReceiptWhere(deliveryScope) : deliveryScope,
       ...(kind === individualReport ? [{ employeeId, equipment: { category: "EPI" as const } }] : []),
     ] },
     select: {
@@ -159,7 +161,7 @@ function deliveredItems(scope: AccessScope, filters: Filters, kind: ReportKind |
       equipment: { select: { name: true, certificate: true } },
       stock: { select: { warehouse: { select: { contractNumber: true, unit: { select: { name: true } } } } } },
       historicalContract: { select: { unit: { select: { name: true } } } },
-      receipt: { select: { historical: true, verificationCode: true } },
+      receipt: { select: { historical: true, verificationCode: true, confirmedAt: true } },
       returns: { select: { returnedAt: true }, orderBy: { returnedAt: "asc" } },
     },
     orderBy: [{ deliveredAt: "desc" }, { id: "desc" }],
@@ -174,14 +176,16 @@ function deliveryCells(row: Awaited<ReturnType<typeof deliveredItems>>[number]) 
 
 export async function individualReportRows(scope: AccessScope, filters: Filters, employeeId: string): Promise<Table> {
   const [quantity, measure, item, ca, contract, delivery, returned] = deliveryReportColumns;
-  const columns = [quantity, measure, item, ca, contract, delivery, "Rubrica do empregado", returned, "Rubrica de devolução"];
+  const columns = [quantity, measure, item, ca, contract, delivery, "Rubrica do empregado", returned, "Rubrica de devolução", "Recebimento"];
   const rows = await deliveredItems(scope, filters, individualReport, employeeId);
   return { columns, rows: rows.map((row) => {
     const [quantity, measure, item, ca, contract, delivery, returned] = deliveryCells(row);
     const signature = row.receipt?.verificationCode ? {
       href: receiptSignaturePath(scope.companyId, row.id), label: `Assinatura eletrônica · ${row.receipt.verificationCode}`,
     } : "";
-    return [quantity, measure, item, ca, contract, delivery, signature, returned, ""];
+    const receipt = row.receipt ? row.receipt.historical ? "Registro anterior" : formatDay(brazilDay(row.receipt.confirmedAt)) :
+      row.stock ? "Aguardando confirmação" : "";
+    return [quantity, measure, item, ca, contract, delivery, signature, returned, "", receipt];
   }) };
 }
 

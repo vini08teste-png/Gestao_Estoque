@@ -88,6 +88,9 @@ model User {
   receipts    DeliveryReceipt[]
   retirements DeliveryRetirement[]
   deliveryReturns DeliveryReturn[]
+  requestedTransfers StockTransfer[] @relation("RequestedTransfers")
+  approvedTransfers StockTransfer[] @relation("ApprovedTransfers")
+  executedTransfers StockTransfer[] @relation("ExecutedTransfers")
 }
 
 model EmployeeContract {
@@ -187,6 +190,7 @@ model Equipment {
   deliveries  Delivery[]
   rules       ApprovalRule[]
   expectedFor ExpectedItem[]
+  transfers StockTransfer[]
   stockMinimums StockMinimum[]
 
   @@id([companyId, id])
@@ -221,6 +225,8 @@ model Warehouse {
   employeeLinks EmployeeContract[]
   requests EquipmentRequest[]
   historicalDeliveries Delivery[] @relation("HistoricalContract")
+  outgoingTransfers StockTransfer[] @relation("TransferOrigin")
+  incomingTransfers StockTransfer[] @relation("TransferDestination")
 
   @@id([companyId, id])
   @@unique([companyId, unitId, id])
@@ -267,6 +273,32 @@ model Stock {
   @@index([companyId, lotId])
 }
 
+model StockTransfer {
+  companyId String
+  id String
+  originId String
+  destinationId String
+  equipmentId String
+  quantity Int
+  requesterId String
+  approverId String?
+  executorId String?
+  requestedAt DateTime @default(now())
+  executedAt DateTime?
+  cancelledAt DateTime?
+  origin Warehouse @relation("TransferOrigin", fields: [companyId, originId], references: [companyId, id], onDelete: Restrict)
+  destination Warehouse @relation("TransferDestination", fields: [companyId, destinationId], references: [companyId, id], onDelete: Restrict)
+  equipment Equipment @relation(fields: [companyId, equipmentId], references: [companyId, id], onDelete: Restrict)
+  requester User @relation("RequestedTransfers", fields: [requesterId], references: [id], onDelete: Restrict)
+  approver User? @relation("ApprovedTransfers", fields: [approverId], references: [id], onDelete: Restrict)
+  executor User? @relation("ExecutedTransfers", fields: [executorId], references: [id], onDelete: Restrict)
+  movements StockMovement[]
+
+  @@id([companyId, id])
+  @@index([companyId, originId, executedAt])
+  @@index([companyId, destinationId, executedAt])
+}
+
 model StockMovement {
   id           String @id @default(cuid())
   companyId    String
@@ -276,11 +308,15 @@ model StockMovement {
   actorId      String
   occurredAt   DateTime @default(now())
   deliveryId   String?
+  transferId   String?
+  adjustment   Boolean @default(false)
   stock        Stock @relation(fields: [companyId, warehouseId, lotId], references: [companyId, warehouseId, lotId], onDelete: Restrict)
   actor        User @relation(fields: [actorId], references: [id], onDelete: Restrict)
   delivery     Delivery? @relation(fields: [companyId, deliveryId], references: [companyId, id], onDelete: Restrict)
+  transfer     StockTransfer? @relation(fields: [companyId, transferId], references: [companyId, id], onDelete: Restrict)
 
   @@index([companyId, deliveryId])
+  @@index([companyId, transferId])
   @@index([companyId, warehouseId, lotId, occurredAt])
 }
 
@@ -311,6 +347,7 @@ model EquipmentRequest {
   updatedAt   DateTime @updatedAt
   decisionNote String?
   replacementForId String?
+  returnException String?
   employee    Employee @relation(fields: [companyId, employeeId], references: [companyId, id], onDelete: Restrict)
   unit        Unit @relation(fields: [companyId, unitId], references: [companyId, id], onDelete: Restrict)
   contract    Warehouse? @relation(fields: [companyId, unitId, contractId], references: [companyId, unitId, id], onDelete: Restrict, onUpdate: Restrict)
@@ -338,6 +375,8 @@ model Delivery {
   requestId      String?
   quantity       Int
   returnedQuantity Int @default(0)
+  replacedWithoutReturn Int @default(0)
+  trackedUsage Boolean @default(true)
   deliveredAt    DateTime @db.Date
   contractNumber String? @db.VarChar(120)
   historicalContractId String?

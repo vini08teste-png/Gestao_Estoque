@@ -19,19 +19,19 @@ export function ActionForm({ action, children, label = "Salvar", continueLabel, 
   }, [result, reset]);
 
   return (
-    <form ref={form} className="form-stack" action={dispatch} onSubmit={(event) => {
+    <form ref={form} className="form-stack" action={dispatch} aria-busy={pending} onSubmit={(event) => {
       event.preventDefault();
       if (pending) return;
       const data = new FormData(event.currentTarget, (event.nativeEvent as SubmitEvent).submitter);
       startTransition(() => dispatch(data));
     }}>
       {children}
+      {result.error && <p className="feedback error" role="alert">{result.error}</p>}
       <div className="form-actions">
         <button className={`button primary${destructive ? " danger" : ""}`} type="submit" disabled={pending}>{pending ? "Aguarde…" : label}</button>
         {continueLabel && <button className="button" type="submit" name="continue" value="on" disabled={pending}>{continueLabel}</button>}
-        {result.error && <p className="feedback error" role="alert">{result.error}</p>}
-        {result.success && <p className="feedback success" role="status">{result.success}</p>}
       </div>
+      {result.success && <p className="feedback success" role="status">{result.success}</p>}
     </form>
   );
 }

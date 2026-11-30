@@ -26,8 +26,8 @@ A [documentação do sistema](docs/README.md) detalha o comportamento implementa
 
 ## 4. Perfis
 - **Administrador:** usuários, empresas, unidades, contratos, configurações e regras de aprovação.
-- **Gestor:** cadastro de colaboradores, concessão do perfil Gerência, operação de estoque e entregas, e acompanhamento das unidades autorizadas.
-- **Gerência:** cadastro e acompanhamento da equipe, atendimento de solicitações e operação de estoque do contrato vinculado. Pode decidir solicitações da equipe quando a aprovação estiver ativada.
+- **Gestor:** cadastro de colaboradores, atribuição e remoção de responsabilidade operacional, operação de estoque e entregas, e acompanhamento das unidades autorizadas.
+- **Responsável Operacional (R.O.):** cadastro e acompanhamento da equipe, atendimento de solicitações e operação de estoque dos contratos atribuídos. Pode decidir pedidos desses contratos quando a aprovação estiver ativada.
 - **Operador de estoque:** estoque, entradas, entregas e atendimento de solicitações.
 - **Colaborador:** consulta de seus itens, confirmação do recebimento e abertura/acompanhamento de solicitações.
 - O usuário com cadastro de colaborador ativo vinculado também tem acesso à área pessoal.
@@ -47,8 +47,8 @@ A [documentação do sistema](docs/README.md) detalha o comportamento implementa
 
 ## 6. Regras de negócio
 - Cada colaborador pertence a uma empresa e tem uma unidade de cadastro. A matrícula é única por empresa, e o cadastro pode ser vinculado a vários contratos.
-- A empresa terceirizada identifica o empregador. O administrador ou o gestor da unidade pode conceder a um colaborador terceirizado o perfil Gerência na unidade em que atua.
-- Cada contrato de estoque pertence a uma unidade. O perfil Gerência opera os contratos em que essa permissão foi atribuída. Uma pessoa pode trabalhar como colaboradora em outro contrato. O campo Função registra o cargo da pessoa.
+- A empresa terceirizada identifica o empregador. O administrador ou o gestor pode atribuir responsabilidade operacional a um colaborador terceirizado nos contratos de seu escopo.
+- Cada contrato de estoque pertence a uma unidade. O R.O. opera os contratos em que essa permissão foi atribuída. Uma pessoa pode trabalhar como colaboradora em outro contrato. O campo Função registra o cargo da pessoa.
 - A baixa de estoque e o registro da entrega ocorrem em uma transação atômica que impede estoque negativo. A confirmação de recebimento é feita depois pelo destinatário.
 - Nova entrega de substituição acrescenta um registro ao histórico.
 - O destinatário confirma o recebimento. O sistema registra quem confirmou e quando.
@@ -67,7 +67,9 @@ A [documentação do sistema](docs/README.md) detalha o comportamento implementa
 - Anexos de comprovantes devem ser vinculados à entrega, protegidos por autorização e integridade.
 - A entrega para reposição por dano ou desgaste segue o fluxo de estoque e entrega.
 - O pedido de troca aceita texto, foto ou ambos como justificativa. A foto fica vinculada ao pedido e disponível para visualização conforme as permissões da solicitação.
-- Para concluir uma troca, registrar a data em que o item antigo foi recebido para descarte. As unidades devolvidas saem de uso e o saldo disponível não é acrescido.
+- Para concluir uma troca, registrar a devolução para descarte ou justificar por que o item antigo está indisponível. As unidades devolvidas ou substituídas saem de uso, e o saldo disponível não é acrescido.
+- O saldo registrado em uso soma as entregas acompanhadas, descontando devoluções, substituições sem devolução e retiradas de uso. Entregas anteriores sem situação atual verificada aparecem para conferência.
+- Ajustes de posição de estoque registram quantidade anterior, nova e diferença. Transferências da mesma empresa preservam o lote e o saldo total. Encerrar um contrato exige resolver estoque, pedidos, recebimentos, transferências e vínculos pendentes.
 
 ## 7. Modelo de dados inicial
 Entidades: `empresas`, `unidades`, `almoxarifados`, `usuarios`, `usuario_escopos`, `colaboradores`, `epis`, `epi_lotes`, `estoques`, `movimentacoes`, `solicitacoes`, `regras_aprovacao`, `entregas`, `comprovantes`, `auditoria_eventos`.
@@ -104,7 +106,7 @@ Catálogo de EPIs e uniformes, CA, lotes, validade, entradas e saldos por contra
 Registro, baixa atômica, histórico, confirmação de recebimento e anexos opcionais.
 
 ### Etapa 4 — Solicitações
-Portal do colaborador, aprovação configurável, fila da Gerência e atendimento pelo operador de estoque.
+Portal do colaborador, aprovação configurável, fila do R.O. e atendimento pelo operador de estoque.
 
 ### Etapa 5 — Alertas e relatórios
 Dashboard por perfil, alertas de validade de CA e lote, filtros e exportação básica.
@@ -115,7 +117,7 @@ Testes, acessibilidade, segurança, autorização entre empresas, concorrência 
 ## 10. Critérios de aceite essenciais
 - Alternar entre TSA e TSA Lynx altera marca e cores sem misturar dados.
 - Colaborador visualiza apenas seus EPIs e pedidos.
-- A Gerência aprova somente solicitações da equipe autorizada.
+- O R.O. aprova somente solicitações do escopo autorizado. Pedido próprio exige contrato sob sua responsabilidade.
 - Entrega sem estoque disponível é rejeitada sem gravar baixa parcial.
 - Apenas o destinatário confirma o recebimento da própria entrega.
 - Alertas de CA e lote/produto são exibidos separadamente.

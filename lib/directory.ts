@@ -5,7 +5,7 @@ import { canAdminister, type AccessScope } from "./auth";
 export const canAddEmployees = (scope: AccessScope) =>
   canAdminister(scope) || scope.role === "MANAGER" || (scope.employee?.active === true && managedContracts(scope).length > 0);
 
-export const canGrantSupervisorAccess = (scope: AccessScope) => scope.role === "MANAGER";
+export const canGrantSupervisorAccess = (scope: AccessScope) => scope.role === "MANAGER" || canAdminister(scope);
 
 export const employeeRemovalSelect = {
   id: true,
@@ -27,11 +27,7 @@ export function contractStockWhere(scope: AccessScope): Prisma.WarehouseWhereInp
 
 export function managedContracts(scope: AccessScope): string[] {
   if (scope.role !== "SUPERVISOR" || !scope.employee) return [];
-  const { contractId, contractLinks } = scope.employee;
-  return [
-    ...(contractId && !contractLinks.some((entry) => entry.warehouseId === contractId) ? [contractId] : []),
-    ...contractLinks.filter(({ manages }) => manages).map(({ warehouseId }) => warehouseId),
-  ];
+  return scope.employee.contractLinks.filter(({ manages }) => manages).map(({ warehouseId }) => warehouseId);
 }
 
 export const contractIdentity = { id: true, unitId: true, contractNumber: true, unit: { select: { name: true } } } as const;

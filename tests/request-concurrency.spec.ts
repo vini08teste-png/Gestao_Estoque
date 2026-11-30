@@ -42,6 +42,17 @@ test("dois responsáveis só conseguem atender o mesmo pedido uma vez", async ({
     const card = stale.getByRole("article").filter({ hasText: scenario.uniform.item.name });
     await expect(card.getByRole("link", { name: "Ver entrega" })).toBeVisible();
     await expect(card.getByRole("link", { name: "Atender pedido" })).toHaveCount(0);
+    const shortage = await db.equipmentRequest.create({ data: {
+      companyId, id: randomUUID(), employeeId: scenario.worker.id, unitId: scenario.unit.id,
+      contractId: scenario.warehouse.id, equipmentId: scenario.uniform.item.id, quantity: 5,
+      reason: `Cinco unidades com saldo de três ${scenario.tag}`, status: "WAITING_DELIVERY",
+    } });
+    await stale.goto("/tsa/solicitacoes?fila=falta-estoque");
+    const awaiting = stale.getByRole("article").filter({ hasText: shortage.reason });
+    await expect(awaiting).toContainText("Saldo insuficiente");
+    await expect(awaiting.getByRole("link", { name: "Atender pedido" })).toHaveCount(0);
+    const unchanged = await db.equipmentRequest.findUniqueOrThrow({ where: { companyId_id: { companyId, id: shortage.id } }, include: { delivery: true } });
+    expect(unchanged).toMatchObject({ status: "WAITING_DELIVERY", delivery: null });
   } finally {
     await second.close();
     await db.$disconnect();

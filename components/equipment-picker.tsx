@@ -3,7 +3,7 @@
 import { useId, useState } from "react";
 import { ItemCategoryFields } from "@/components/item-category-fields";
 
-export function EquipmentPicker({ companyId, items }: { companyId: string; items: { id: string; name: string }[] }) {
+export function EquipmentPicker({ companyId, items, selected }: { companyId: string; items: { id: string; name: string }[]; selected?: string }) {
   const [create, setCreate] = useState(false);
   const itemId = useId();
   const newItem = create || items.length === 0;
@@ -18,7 +18,7 @@ export function EquipmentPicker({ companyId, items }: { companyId: string; items
       </fieldset>
     </> : <div className="field">
       <label htmlFor={itemId}>Item</label>
-      <select id={itemId} name="equipment" defaultValue={items.length === 1 ? items[0].id : ""} required>
+      <select id={itemId} name="equipment" defaultValue={items.some(({ id }) => id === selected) ? selected : items.length === 1 ? items[0].id : ""} required>
         <option value="">Selecione o EPI ou uniforme</option>
         {items.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
       </select>

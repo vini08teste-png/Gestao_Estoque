@@ -18,7 +18,7 @@ export function DeliveryFields({ companyId, people, warehouses, stocks, items, t
   items: Item[];
   today: string;
   request?: { name: string; equipment: string; quantity: number; unitId: string; minDate: string;
-    itemReturn?: { equipment: string; earliest: string; recordedDate?: string } };
+    itemReturn?: { equipment: string; earliest: string; recordedDate?: string; exception?: string } };
   paper: boolean;
   employeeId: string;
   requireLinkedContract: boolean;
@@ -28,6 +28,7 @@ export function DeliveryFields({ companyId, people, warehouses, stocks, items, t
   const [selectedItem, setItem] = useState("");
   const [originalDate, setOriginalDate] = useState("");
   const [deliveryDate, setDeliveryDate] = useState(today);
+  const [withoutReturn, setWithoutReturn] = useState(false);
   const personFieldId = useId();
   const warehouseFieldId = useId();
   const itemFieldId = useId();
@@ -97,10 +98,16 @@ export function DeliveryFields({ companyId, people, warehouses, stocks, items, t
       <p>{request.itemReturn.equipment} · {request.quantity} un.</p>
       {request.itemReturn.recordedDate ? <p>Recebido para descarte em <time dateTime={request.itemReturn.recordedDate}>
         {request.itemReturn.recordedDate.split("-").reverse().join("/")}</time>.</p> :
-        <label className="field">Data da devolução
-          <input name="returnedAt" type="date" min={request.itemReturn.earliest} max={deliveryDate || today} required />
-          <small>Preencha após receber o item antigo para descarte.</small>
-        </label>}
+        request.itemReturn.exception ? <p>Troca sem devolução. {request.itemReturn.exception}</p> : <>
+          <label className="check"><input type="checkbox" name="withoutReturn" checked={withoutReturn}
+            onChange={(event) => setWithoutReturn(event.target.checked)} />Item antigo indisponível para devolução</label>
+          {withoutReturn ? <label className="field">Justificativa da troca sem devolução
+            <textarea name="returnException" maxLength={500} rows={2} required />
+          </label> : <label className="field">Data da devolução
+            <input name="returnedAt" type="date" min={request.itemReturn.earliest} max={deliveryDate || today} required />
+            <small>Preencha após receber o item antigo para descarte.</small>
+          </label>}
+        </>}
     </fieldset>}
     <DeliveryProofField />
   </>;

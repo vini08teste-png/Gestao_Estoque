@@ -12,12 +12,11 @@ export const testDb = () => new PrismaClient({
   adapter: new PrismaPg({ connectionString: testDatabaseUrl() }),
 });
 
-export async function seedScenario(db: PrismaClient) {
+export async function seedScenario(db: PrismaClient, companyId: "tsa" | "lynx" = "tsa") {
   const run = randomUUID();
   const tag = run.slice(0, 8);
   const password = `Teste-epi-${run}`;
   const passwordHash = await hashPassword(password);
-  const companyId = "tsa";
   const name = (label: string) => `${label} ${tag}`;
   const user = async (role: Role, employeeId: string | null, unitId: string | null) => {
     const email = `${role.toLowerCase()}-${run}@example.test`;
@@ -29,7 +28,7 @@ export async function seedScenario(db: PrismaClient) {
     return { ...account, password };
   };
   await Promise.all([
-    db.company.upsert({ where: { id: companyId }, create: { id: companyId, name: "TSA" }, update: {} }),
+    db.company.upsert({ where: { id: "tsa" }, create: { id: "tsa", name: "TSA" }, update: {} }),
     db.company.upsert({ where: { id: "lynx" }, create: { id: "lynx", name: "TSA Lynx" }, update: {} }),
   ]);
   const [unit, outsideUnit] = await Promise.all([
@@ -46,6 +45,7 @@ export async function seedScenario(db: PrismaClient) {
       jobTitle: label, contractId },
   });
   const supervisorEmployee = await employee("Gerência", unit.id, warehouse.id);
+  await db.employeeContract.create({ data: { companyId, employeeId: supervisorEmployee.id, warehouseId: warehouse.id, manages: true } });
   const worker = await employee("Colaborador", unit.id, warehouse.id);
   const outside = await employee("Pessoa restrita", outsideUnit.id, outsideWarehouse.id);
   const [manager, supervisor, employeeAccount, operator] = await Promise.all([

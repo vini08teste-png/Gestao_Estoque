@@ -7,7 +7,7 @@
 3. Se o item estiver fora da lista, use **Não encontrei o item**, descreva o que precisa e envie. Um operador autorizado abre o pedido e usa **Vincular ao catálogo**. Pode cadastrar o item primeiro, se necessário.
 4. Na configuração atual, o pedido identificado vai direto para **Aguardando entrega**. A fila operacional permite separar **Pronto para entregar**, **Falta estoque** e **Item a identificar**. Para saldo insuficiente, a tela mostra a quantidade em falta. Se o total estiver distribuído e nenhuma posição de estoque atender o pedido inteiro, a tela indica saldo dividido.
 
-Em **Meus pedidos**, o colaborador acompanha o envio, a situação atual, a entrega e a confirmação do recebimento. Quando a entrega é registrada, **Ir para confirmação** leva ao registro em **Meus itens**. A disponibilidade nesse acompanhamento é calculada para a unidade atual do colaborador.
+Em **Meus pedidos**, o colaborador acompanha o envio, a situação atual, a entrega e a confirmação do recebimento. Quando a entrega é registrada, **Ir para confirmação** leva ao registro em **Meus EPIs**. A disponibilidade nesse acompanhamento é calculada para a unidade atual do colaborador.
 
 ## Situações do pedido
 
@@ -26,19 +26,19 @@ flowchart LR
     B[Pedido fora da lista] --> I[Aguardando identificação]
     I -->|Operador vincula o item| C
     C -->|Operador registra a entrega| D[Solicitação concluída]
-    D -->|Destinatário abre Meus itens| E[Confirmação de recebimento]
+    D -->|Destinatário abre Meus EPIs| E[Confirmação de recebimento]
 ```
 
 ## Troca e retirada de uso
 
-- Em **Meus itens**, abra o item e use **Solicitar troca**. Para entregas que aguardam confirmação, a ação aparece em **Problemas com este item**, quando disponível.
+- Em **Meus EPIs**, abra o item e use **Solicitar troca**. Para entregas que aguardam confirmação, a ação aparece em **Problemas com este item**, quando disponível.
 - Informe a quantidade. A justificativa pode ser texto, foto ou ambos. O campo aceita JPG, PNG ou WebP de até **3 MB** e mostra a prévia antes do envio.
 - Depois de enviar, abra **Solicitações → Ver detalhes** para visualizar a foto. O solicitante e os operadores com acesso ao pedido podem abrir a imagem em tamanho original.
 - Use **Mais opções → Retirar de uso** para registrar vencimento, dano/desgaste ou outro motivo. A retirada exige justificativa escrita. O item sai da lista de uso, a entrega continua no histórico e o saldo conserva a baixa original.
 
-O pedido de troca referencia a entrega de origem. A troca fica disponível para a entrega elegível mais recente e para unidades restantes de uma entrega parcialmente devolvida. O sistema admite um pedido de troca em aberto por entrega. Se o item original estiver inativo, a solicitação de troca entra como item a identificar. A nova entrega percorre o fluxo de baixa e recebimento.
+O pedido de troca referencia a entrega de origem e fica disponível quando restam unidades nela. O sistema admite um pedido de troca em aberto por entrega. Se o item original estiver inativo, a solicitação entra como item a identificar. A nova entrega percorre o fluxo de baixa e recebimento.
 
-Em **Solicitações → Atender pedido**, preencha **Data da devolução** depois de receber o item antigo para descarte. O sistema registra a mesma quantidade atendida no pedido e mantém o saldo disponível sem entrada do item usado. A data fica visível no pedido e no Histórico da entrega original. Se a devolução for parcial, as demais unidades continuam com o colaborador.
+Em **Solicitações → Atender pedido**, preencha **Data da devolução** depois de receber o item antigo para descarte. Se o item estiver indisponível, marque essa opção e informe a justificativa. O sistema registra a quantidade atendida no pedido e preserva o saldo disponível do item antigo. A devolução ou a exceção fica visível no pedido e no Histórico. Se a troca for de parte da entrega, as demais unidades permanecem vinculadas ao colaborador.
 
 As trocas concluídas antes deste fluxo preservam seus registros anteriores. Quando uma entrega de substituição é removida e o pedido volta à fila, a devolução já registrada fica disponível para o próximo atendimento.
 
