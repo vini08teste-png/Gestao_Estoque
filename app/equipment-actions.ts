@@ -11,8 +11,8 @@ import { attachmentLimit, replacementPhotoTypes } from "@/lib/attachment-limits"
 import { db } from "@/lib/db";
 import { canCloseContract, canTransferStock, contractPending, operatingContracts } from "@/lib/contract-operations";
 import { contractStockWhere, employeeContractsWhere, employeesWhere, managedContracts, unitsWhere } from "@/lib/directory";
-import { canSetStockMinimum, deliveryCorrectionFields, handlesStock, hasPersonalEquipment, ownEmployeeId, requestWhere } from "@/lib/equipment-access";
-import { brazilDay, jobTitleKey, remainingItemQuantity, retirementLabels, todayInBrazil } from "@/lib/equipment";
+import { canCheckEquipment, canCloseReceipt, canSetStockMinimum, deliveryCorrectionFields, handlesStock, hasPersonalEquipment, operationalDeliveryWhere, ownEmployeeId, requestWhere } from "@/lib/equipment-access";
+import { brazilDay, jobTitleKey, receiptClosureReasons, remainingItemQuantity, retirementLabels, todayInBrazil } from "@/lib/equipment";
 import { text, type FormResult } from "@/lib/forms";
 import { finishSave } from "@/lib/form-navigation";
 import { planHistoryImport, readHistoryImport, type HistoryImportResult } from "@/lib/history-import";
@@ -361,7 +361,7 @@ async function ownedDeliveryForUsage(tx: Prisma.TransactionClient, scope: Access
     where: { companyId_id: { companyId, id: deliveryId }, employeeId, voidedAt: null },
     select: {
       equipmentId: true, warehouseId: true, historicalContractId: true, contractNumber: true, equipment: { select: { name: true, active: true } },
-      quantity: true, returnedQuantity: true, replacedWithoutReturn: true,
+      quantity: true, returnedQuantity: true, replacedWithoutReturn: true, conferenceMissing: true,
       receipt: { select: { deliveryId: true } }, retirement: { select: { deliveryId: true } },
     },
   });
@@ -547,7 +547,7 @@ export async function registerDelivery(companyId: string, id: string, requestId:
     const request = requestId ? await tx.equipmentRequest.findFirst({
       where: { ...requestWhere(scope), id: requestId },
       include: {
-        replacementFor: { select: { id: true, employeeId: true, deliveredAt: true, voidedAt: true, quantity: true, returnedQuantity: true, replacedWithoutReturn: true } },
+        replacementFor: { select: { id: true, employeeId: true, deliveredAt: true, voidedAt: true, quantity: true, returnedQuantity: true, replacedWithoutReturn: true, conferenceMissing: true } },
         itemReturn: { select: { returnedAt: true } },
       },
     }) : null;
@@ -730,6 +730,7 @@ export async function editDelivery(companyId: string, id: string, _: FormResult,
       _count: { select: { replacementRequests: true } }, proof: { select: { sha256: true } },
     } });
     if (!delivery) return invalid("Entrega indisponível no histórico.");
+    if (delivery.conferenceRevision || delivery.receiptClosureReason) return invalid("O registro original tem uma conferência ou um encerramento administrativo e deve permanecer preservado.");
     if (delivery.receipt?.verificationCode) return invalid("Esta entrega tem assinatura eletrônica e precisa permanecer no histórico.");
     const note = field(data, "note", "Motivo da correção", 500);
     const deliveredAt = parseDay(text(data, "deliveredAt"));
@@ -791,6 +792,7 @@ export async function voidDelivery(companyId: string, id: string, _: FormResult,
   const result = await mutate(companyId, canAdminister, async (tx, _scope, actorId) => {
     const key = { companyId_id: { companyId, id } };
     const delivery = await tx.delivery.findUnique({ where: key, select: { voidedAt: true, warehouseId: true, quantity: true, requestId: true, returnedQuantity: true, replacedWithoutReturn: true,
+      conferenceRevision: true, receiptClosureReason: true,
       receipt: { select: { verificationCode: true } },
       request: { select: { replacementFor: { select: { voidedAt: true } } } },
       replacementRequests: { where: { status: { in: ["WAITING_CATALOG", "PENDING_APPROVAL", "WAITING_DELIVERY"] } }, select: { id: true } },
@@ -798,7 +800,7 @@ export async function voidDelivery(companyId: string, id: string, _: FormResult,
     if (!delivery) return invalid("Entrega indisponível no histórico.");
     if (delivery.voidedAt) return;
     if (delivery.receipt?.verificationCode) return invalid("Esta entrega tem assinatura eletrônica e precisa permanecer no histórico.");
-    if (delivery.returnedQuantity || delivery.replacedWithoutReturn) return invalid("Esta entrega tem devoluções ou trocas registradas e precisa permanecer no histórico.");
+    if (delivery.returnedQuantity || delivery.replacedWithoutReturn || delivery.conferenceRevision || delivery.receiptClosureReason) return invalid("Esta entrega tem operações relacionadas e precisa permanecer no histórico.");
     const note = field(data, "note", "Motivo da exclusão", 500);
     if (delivery.warehouseId) {
       await restoreDeliveryStock(tx, companyId, delivery.warehouseId, id, actorId, delivery.quantity, delivery.quantity);
@@ -821,19 +823,56 @@ export async function voidDelivery(companyId: string, id: string, _: FormResult,
   return result;
 }
 
+export async function checkHistoricalEquipment(companyId: string, id: string, revision: number, eligible: number, _: FormResult, data: FormData) {
+  return mutate(companyId, canCheckEquipment, async (tx, scope, actorId) => {
+    const row = await tx.delivery.findFirst({ where: { AND: [operationalDeliveryWhere(scope), {
+      id, trackedUsage: false, retirement: null, OR: [{ warehouseId: null }, { receipt: { isNot: null } }],
+    }] }, include: { receipt: { select: { deliveryId: true } } } });
+    if (!row) return invalid("Entrega anterior indisponível para conferência no seu escopo.");
+    const available = remainingItemQuantity({ ...row, conferenceMissing: 0 });
+    if (row.conferenceRevision !== revision || available !== eligible) return invalid("O registro mudou. Atualize a página e confira novamente.");
+    const raw = text(data, "located");
+    const located = Number(raw);
+    if (!/^\d+$/.test(raw) || located > available || available === 0) return invalid("Informe quantas unidades foram localizadas dentro do saldo elegível.");
+    const missing = available - located;
+    const unregistered = data.has("unregistered");
+    if (revision && missing === row.conferenceMissing && unregistered === row.conferenceUnregistered) return invalid("A conferência já está registrada com essa quantidade.");
+    await tx.delivery.update({ where: { companyId_id: { companyId, id }, conferenceRevision: revision },
+      data: { conferenceRevision: { increment: 1 }, conferenceMissing: missing, conferenceUnregistered: unregistered } });
+    await tx.equipmentEvent.create({ data: { companyId, actorId, subjectId: id, kind: revision ? "EQUIPMENT_CHECK_CORRECTED" : "EQUIPMENT_CHECKED",
+      note: JSON.stringify({ deliveryId: id, employeeId: row.employeeId, equipmentId: row.equipmentId, eligible: available,
+        before: revision ? { located: available - row.conferenceMissing, missing: row.conferenceMissing, unregistered: row.conferenceUnregistered } : null,
+        after: { located, missing, unregistered } }) } });
+  });
+}
+
+export async function closeUnconfirmedReceipt(companyId: string, id: string, _: FormResult, data: FormData) {
+  return mutate(companyId, canCloseReceipt, async (tx, scope, actorId) => {
+    const reason = text(data, "reason");
+    if (!Object.hasOwn(receiptClosureReasons, reason)) return invalid("Selecione o motivo do encerramento.");
+    const row = await tx.delivery.findFirst({ where: { AND: [operationalDeliveryWhere(scope), {
+      id, warehouseId: { not: null }, employee: { active: false }, receipt: null, receiptClosureReason: null, retirement: null,
+    }] } });
+    if (!row || !remainingItemQuantity(row)) return invalid("Recebimento indisponível para encerramento administrativo.");
+    await tx.delivery.update({ where: { companyId_id: { companyId, id } }, data: { receiptClosureReason: reason } });
+    await tx.equipmentEvent.create({ data: { companyId, actorId, subjectId: id, kind: "RECEIPT_CLOSED_ADMINISTRATIVELY",
+      note: JSON.stringify({ reason, employeeId: row.employeeId, quantity: remainingItemQuantity(row) }) } });
+  });
+}
+
 export async function confirmReceipt(companyId: string, deliveryId: string, _: FormResult, data: FormData) {
   return mutate(companyId, hasPersonalEquipment, async (tx, scope, actorId) => {
     const delivery = await tx.delivery.findUnique({
       where: { companyId_id: { companyId, id: deliveryId }, employeeId: ownEmployeeId(scope), voidedAt: null },
       select: { id: true, deliveredAt: true, warehouseId: true, retirement: { select: { deliveryId: true } },
-        receipt: { select: { deliveryId: true } }, quantity: true, returnedQuantity: true, replacedWithoutReturn: true,
+        receipt: { select: { deliveryId: true } }, receiptClosureReason: true, quantity: true, returnedQuantity: true, replacedWithoutReturn: true,
         employee: { select: { id: true, name: true, registration: true } },
         equipment: { select: { id: true, name: true, certificate: true } },
       },
     });
     if (!delivery) return invalid("Esta entrega não está no seu histórico pessoal.");
     if (delivery.receipt) return;
-    if (!delivery.warehouseId || delivery.retirement || !remainingItemQuantity(delivery)) {
+    if (!delivery.warehouseId || delivery.retirement || delivery.receiptClosureReason || !remainingItemQuantity(delivery)) {
       return invalid("Esta entrega não aguarda confirmação de recebimento.");
     }
     const confirmedAt = new Date();

@@ -377,6 +377,10 @@ model Delivery {
   returnedQuantity Int @default(0)
   replacedWithoutReturn Int @default(0)
   trackedUsage Boolean @default(true)
+  conferenceRevision Int @default(0)
+  conferenceMissing Int @default(0)
+  conferenceUnregistered Boolean @default(false)
+  receiptClosureReason String?
   deliveredAt    DateTime @db.Date
   contractNumber String? @db.VarChar(120)
   historicalContractId String?

@@ -9,6 +9,8 @@ export const handlesStock = (scope: AccessScope) => canAdminister(scope) || scop
   scope.role === "WAREHOUSE" || (scope.role === "SUPERVISOR" && scope.employee?.active === true && managedContracts(scope).length > 0);
 export const hasPersonalEquipment = (scope: AccessScope) => scope.employee?.active === true;
 export const canSetStockMinimum = (scope: AccessScope) => canAdminister(scope) || scope.role === "MANAGER";
+export const canCloseReceipt = canSetStockMinimum;
+export const canCheckEquipment = (scope: AccessScope) => canCloseReceipt(scope) || (scope.role === "SUPERVISOR" && handlesStock(scope));
 
 export function ownEmployeeId(scope: AccessScope) {
   return hasPersonalEquipment(scope) ? scope.employee?.id ?? "" : "";
@@ -44,8 +46,23 @@ export function operationalDeliveryWhere(scope: AccessScope): Prisma.DeliveryWhe
 }
 
 export const deliveriesAwaitingReceipt = {
-  warehouseId: { not: null }, receipt: null, retirement: null, returnedQuantity: { lt: db.delivery.fields.quantity },
+  warehouseId: { not: null }, receipt: null, receiptClosureReason: null, retirement: null, returnedQuantity: { lt: db.delivery.fields.quantity },
 } satisfies Prisma.DeliveryWhereInput;
+
+export const deliveriesAwaitingConference = {
+  trackedUsage: false, conferenceRevision: 0, retirement: null, receiptClosureReason: null,
+  returnedQuantity: { lt: db.delivery.fields.quantity }, OR: [{ warehouseId: null }, { receipt: { isNot: null } }],
+} satisfies Prisma.DeliveryWhereInput;
+
+export async function conferenceQueue(scope: Prisma.DeliveryWhereInput) {
+  const rows = await db.delivery.findMany({ where: { AND: [scope, deliveriesAwaitingConference] }, select: {
+    deliveredAt: true, quantity: true, returnedQuantity: true, replacedWithoutReturn: true,
+    employee: { select: { name: true, registration: true, unit: { select: { name: true } } } },
+    equipment: { select: { name: true } }, stock: { select: { warehouse: { select: { unit: { select: { name: true } } } } } },
+    historicalContract: { select: { unit: { select: { name: true } } } },
+  } });
+  return rows.filter((row) => remainingItemQuantity(row) > 0);
+}
 
 export async function pendingReceiptWhere(scope: Prisma.DeliveryWhereInput): Promise<Prisma.DeliveryWhereInput> {
   const adjusted = await db.delivery.findMany({
@@ -58,9 +75,10 @@ export async function pendingReceiptWhere(scope: Prisma.DeliveryWhereInput): Pro
 
 export function deliveryCorrectionFields(delivery: {
   warehouseId: string | null; requestId: string | null; retirement: object | null; proof: object | null;
+  conferenceRevision?: number; receiptClosureReason?: string | null;
   _count: { replacementRequests: number };
 }) {
-  const linked = Boolean(delivery.requestId || delivery.retirement || delivery._count.replacementRequests);
+  const linked = Boolean(delivery.requestId || delivery.retirement || delivery._count.replacementRequests || delivery.conferenceRevision || delivery.receiptClosureReason);
   return { quantity: !linked, assignment: !linked && !delivery.warehouseId && !delivery.proof };
 }
 

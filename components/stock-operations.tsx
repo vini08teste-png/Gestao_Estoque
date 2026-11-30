@@ -48,9 +48,13 @@ export async function StockOperation({ scope, operation, warehouseId, lotId, vie
     const pending = await contractPending(db, companyId, contract.id, contract.unitId);
     const labels = { stock: "Unidades no estoque", requests: "Solicitações pendentes", receipts: "Entregas a confirmar",
       people: "Colaboradores ativos vinculados", transfers: "Transferências pendentes" };
+    const filters = new URLSearchParams({ recebimento: "pendente", contrato: contract.id });
+    const resolution = { stock: [`${root}?contrato=${contract.id}`, "Consultar saldo"], requests: [`/${companyId}/solicitacoes?status=aberto`, "Consultar solicitações abertas"],
+      receipts: [`/${companyId}/entregas?${filters}`, "Consultar recebimentos do contrato"], people: [`/${companyId}/colaboradores`, "Revisar vínculos da equipe"],
+      transfers: [`${root}?acao=transferencias`, "Consultar transferências"] };
     return <ContractClosureDialog back={root} contract={`${stockContractLabel(contract)} · ${contract.unit.name}`}>
       <dl className="form-stack">{Object.entries(pending).map(([key, count]) => <div className="contract-closure-count" key={key}>
-        <dt>{labels[key as keyof typeof labels]}</dt><dd><strong>{count}</strong></dd>
+        <dt>{labels[key as keyof typeof labels]}{count > 0 && <><br /><Link className="text-action" href={resolution[key as keyof typeof resolution][0]}>{resolution[key as keyof typeof resolution][1]}</Link></>}</dt><dd><strong>{count}</strong></dd>
       </div>)}</dl>
       {Object.values(pending).some(Boolean) ? <p className="empty">Resolva as pendências antes de encerrar o contrato.</p> :
         <ActionForm action={closeContract.bind(null, companyId, contract.id)} label="Confirmar encerramento" destructive>

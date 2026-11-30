@@ -3,8 +3,8 @@ import type { Prisma } from "@/generated/prisma/client";
 import type { AccessScope } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { contractStockWhere, employeesWhere, unitsWhere } from "@/lib/directory";
-import { operationalDeliveryWhere, ownEmployeeId, pendingReceiptWhere, personalDeliveryWhere, requestWhere } from "@/lib/equipment-access";
-import { brazilDay, formatDay, plusDays, requestLabels, todayInBrazil } from "@/lib/equipment";
+import { conferenceQueue, operationalDeliveryWhere, ownEmployeeId, pendingReceiptWhere, personalDeliveryWhere, requestWhere } from "@/lib/equipment-access";
+import { administrativelyClosedReceipt, brazilDay, formatDay, plusDays, remainingItemQuantity, requestLabels, todayInBrazil } from "@/lib/equipment";
 import { contractNumberLabel } from "@/lib/organization";
 import { historicalReceiptLabel, receiptSignaturePath } from "@/lib/receipt-signature";
 
@@ -157,6 +157,7 @@ async function deliveredItems(scope: AccessScope, filters: Filters, kind: Report
     ] },
     select: {
       id: true, deliveredAt: true, quantity: true, returnedQuantity: true, contractNumber: true,
+      receiptClosureReason: true,
       employee: { select: { name: true, registration: true, unit: { select: { name: true } } } },
       equipment: { select: { name: true, certificate: true } },
       stock: { select: { warehouse: { select: { contractNumber: true, unit: { select: { name: true } } } } } },
@@ -184,7 +185,7 @@ export async function individualReportRows(scope: AccessScope, filters: Filters,
       href: receiptSignaturePath(scope.companyId, row.id), label: `Assinatura eletrônica · ${row.receipt.verificationCode}`,
     } : "";
     const receipt = row.receipt ? row.receipt.historical ? "Registro anterior" : formatDay(brazilDay(row.receipt.confirmedAt)) :
-      row.stock ? "Aguardando confirmação" : "";
+      row.receiptClosureReason ? administrativelyClosedReceipt : row.stock ? "Aguardando confirmação" : "";
     return [quantity, measure, item, ca, contract, delivery, signature, returned, "", receipt];
   }) };
 }
@@ -211,7 +212,7 @@ export async function reportRows(scope: AccessScope, kind: ReportKind, filters: 
     columns: ["Colaborador", ...deliveryReportColumns, "Empresa", "Unidade", "Recebimento"],
     rows: deliveries.map((row) => [
       row.employee, ...deliveryCells(row), company, row.stock?.warehouse.unit.name ?? row.historicalContract?.unit.name ?? row.employee.unit.name,
-      row.returnedQuantity === row.quantity ? "Devolvido para descarte" :
+      row.receiptClosureReason ? administrativelyClosedReceipt : row.returnedQuantity === row.quantity ? "Devolvido para descarte" :
         row.receipt?.historical ? historicalReceiptLabel : row.receipt ? "Confirmado" :
           !row.stock ? "Entrega anterior" : "Aguardando confirmação",
     ]),
@@ -223,6 +224,7 @@ export async function reportRows(scope: AccessScope, kind: ReportKind, filters: 
       unit: { select: { name: true } }, employee: { select: { name: true, registration: true } }, equipment: { select: { name: true } } },
     orderBy: [{ openedAt: "desc" }, { id: "desc" }],
   });
+  const toReview = await conferenceQueue({ AND: [unitDeliveryWhere(scope, unit), { deliveredAt: { gte: begin, lte: end } }] });
   const pending = [
     ...requests.map((row) => ({
       date: brazilDay(row.openedAt), type: "Solicitação", unit: row.unit.name, employee: row.employee,
@@ -232,6 +234,8 @@ export async function reportRows(scope: AccessScope, kind: ReportKind, filters: 
       date: row.deliveredAt, type: "Recebimento", unit: row.stock?.warehouse.unit.name ?? row.historicalContract?.unit.name ?? row.employee.unit.name, employee: row.employee,
       equipment: row.equipment.name, quantity: row.quantity, status: "Aguardando confirmação",
     })),
+    ...toReview.map((row) => ({ date: row.deliveredAt, type: "Conferência", unit: row.stock?.warehouse.unit.name ?? row.historicalContract?.unit.name ?? row.employee.unit.name,
+      employee: row.employee, equipment: row.equipment.name, quantity: remainingItemQuantity(row), status: "Aguardando conferência" })),
   ];
   return {
     columns: ["Empresa", "Unidade", "Tipo", "Colaborador", "Item", "Quantidade", "Data", "Situação"],

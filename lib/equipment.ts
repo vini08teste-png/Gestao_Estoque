@@ -15,13 +15,20 @@ export const retirementLabels: Record<RetirementReason, string> = {
   OTHER: "Outro motivo",
 };
 
-export function itemsInUse<T extends { quantity: number; returnedQuantity: number; replacedWithoutReturn?: number; retirement: object | null }>(deliveries: T[]) {
+type ItemQuantity = { quantity: number; returnedQuantity: number; replacedWithoutReturn?: number; conferenceMissing?: number };
+
+export function itemsInUse<T extends ItemQuantity & { retirement: object | null }>(deliveries: T[]) {
   return deliveries.filter((row) => !row.retirement && remainingItemQuantity(row) > 0);
 }
 
-export function remainingItemQuantity(row: { quantity: number; returnedQuantity: number; replacedWithoutReturn?: number }) {
-  return Math.max(0, row.quantity - row.returnedQuantity - (row.replacedWithoutReturn ?? 0));
+export function remainingItemQuantity(row: ItemQuantity) {
+  return Math.max(0, row.quantity - row.returnedQuantity - (row.replacedWithoutReturn ?? 0) - (row.conferenceMissing ?? 0));
 }
+
+export const tracksUsage = (row: { trackedUsage: boolean; conferenceRevision: number }) => row.trackedUsage || row.conferenceRevision > 0;
+
+export const receiptClosureReasons = { desligamento: "Desligamento", "sem-contato": "Impossibilidade de contato", outro: "Outro" };
+export const administrativelyClosedReceipt = "Encerrado administrativamente — recebimento não confirmado";
 
 const dayFormat = new Intl.DateTimeFormat("pt-BR", { timeZone: "UTC" });
 export const formatDay = (date: Date) => dayFormat.format(date);

@@ -4,7 +4,7 @@ import { notFound } from "next/navigation";
 import type { ReactNode } from "react";
 import {
   addStock, confirmReceipt, decideRequest, editDelivery, identifyItem, openRequest, registerDelivery, requestReplacement, retireDelivery,
-  removeExpectedItem, resetStockMinimum, saveEquipment, saveExpectedItem, saveRule, saveStockMinimum, saveWarehouse, transferEquipmentRequest, voidDelivery,
+  checkHistoricalEquipment, closeUnconfirmedReceipt, removeExpectedItem, resetStockMinimum, saveEquipment, saveExpectedItem, saveRule, saveStockMinimum, saveWarehouse, transferEquipmentRequest, voidDelivery,
 } from "@/app/equipment-actions";
 import { ActionForm } from "@/components/action-form";
 import { Brand } from "@/components/brand";
@@ -24,8 +24,8 @@ import { canAdminister, type AccessScope } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { canCloseContract, canTransferStock } from "@/lib/contract-operations";
 import { contractStockWhere, employeeContractsWhere, employeesWhere, managedContracts, unitsWhere } from "@/lib/directory";
-import { canSetStockMinimum, deliveriesAwaitingReceipt, deliveryCorrectionFields, handlesStock, hasPersonalEquipment, operationalDeliveryWhere, ownEmployeeId, personalDeliveryWhere, requestWhere } from "@/lib/equipment-access";
-import { brazilDay, formatDay, inputDay, itemsInUse, remainingItemQuantity, requestLabels, retirementLabels, todayInBrazil } from "@/lib/equipment";
+import { canCheckEquipment, canCloseReceipt, canSetStockMinimum, deliveriesAwaitingReceipt, deliveryCorrectionFields, handlesStock, hasPersonalEquipment, operationalDeliveryWhere, ownEmployeeId, personalDeliveryWhere, requestWhere } from "@/lib/equipment-access";
+import { administrativelyClosedReceipt, brazilDay, formatDay, inputDay, itemsInUse, receiptClosureReasons, remainingItemQuantity, requestLabels, retirementLabels, todayInBrazil, tracksUsage } from "@/lib/equipment";
 import { contractNumberLabel, deliveryHistoryTitle, inventoryTitle, isCompany, itemCatalogTitle, operationRequestTab, personalEquipmentTitle, personalRequestsTitle, stockContractLabel } from "@/lib/organization";
 import { historicalReceiptLabel, receiptConsent, receiptHash, receiptPreview, receiptSignaturePath, receiptTerm, receiptTitle } from "@/lib/receipt-signature";
 import { openRequestStatuses, reportFilters, type Query } from "@/lib/reporting";
@@ -103,6 +103,8 @@ function deliveryHistoryFilters(query: Query, enabled: boolean) {
   const { begin, end, error } = reportFilters(enabled ? { inicio: query.inicio, fim: query.fim } : {}, []);
   const contains = { contains: search, mode: "insensitive" } as const;
   const where: Prisma.DeliveryWhereInput[] = [];
+  const contract = enabled && typeof query.contrato === "string" ? query.contrato.slice(0, 120) : "";
+  if (contract) where.push({ OR: [{ warehouseId: contract }, { historicalContractId: contract }] });
   if (search) where.push({ OR: [
     { equipment: { name: contains } }, { employee: { name: contains } }, { employee: { registration: contains } },
     { contractNumber: contains }, { stock: { warehouse: { contractNumber: contains } } }, { historicalContract: { contractNumber: contains } },
@@ -111,7 +113,7 @@ function deliveryHistoryFilters(query: Query, enabled: boolean) {
   if (receipt === "pendente") where.push({ ...deliveriesAwaitingReceipt, retirement: null });
   if (receipt === "confirmado") where.push({ receipt: { isNot: null } });
   if (!error && (begin || end)) where.push({ deliveredAt: { gte: begin, lte: end } });
-  return { search, receipt, order, begin, end, error, where, orderBy: historyOrderBy[order] };
+  return { search, receipt, contract, order, begin, end, error, where, orderBy: historyOrderBy[order] };
 }
 
 export async function Catalog({ scope, edit }: { scope: AccessScope; edit: string }) {
@@ -736,7 +738,7 @@ export async function Deliveries({ scope, create, requestId, registered, paper =
   const historyRows = await db.delivery.findMany({
     where: { AND: [own ? personalDeliveryWhere(scope) : operationalDeliveryWhere(scope), ...filters.where], ...(deliveryId && { id: deliveryId }) },
     include: {
-      employee: { select: { id: true, name: true, registration: true } }, equipment: { select: { id: true, name: true, certificate: true } },
+      employee: { select: { id: true, name: true, registration: true, active: true } }, equipment: { select: { id: true, name: true, certificate: true } },
       stock: { select: { warehouse: { select: { name: true, contractNumber: true } }, lot: { select: { expiresAt: true } } } },
       actor: { select: { scopes: { where: { companyId }, select: { name: true } } } },
       proof: { select: { deliveryId: true } },
@@ -754,10 +756,10 @@ export async function Deliveries({ scope, create, requestId, registered, paper =
     active: true, unit: { active: true } }, include: { unit: { select: { name: true } } }, orderBy: { name: "asc" } }) : [];
   const confirmedRows = personalRows.filter((row) => row.receipt || !row.warehouseId);
   const eligibleUsage = itemsInUse(confirmedRows);
-  const current = eligibleUsage.filter((row) => row.trackedUsage);
+  const current = eligibleUsage.filter(tracksUsage);
   const usageByItem = Map.groupBy(current, (row) => row.equipmentId);
-  const legacyUsage = eligibleUsage.filter((row) => !row.trackedUsage);
-  const pending = itemsInUse(personalRows.filter((row) => row.warehouseId && !row.receipt));
+  const legacyUsage = eligibleUsage.filter((row) => !tracksUsage(row));
+  const pending = itemsInUse(personalRows.filter((row) => row.warehouseId && !row.receipt && !row.receiptClosureReason));
   const pendingIds = new Set(pending.map((row) => row.id));
   const outOfUse = personalRows.filter((row) => row.retirement);
   const today = todayInBrazil();
@@ -770,6 +772,7 @@ export async function Deliveries({ scope, create, requestId, registered, paper =
   const term = own ? receiptTerm(companyId) : null;
   const personalSummary = own ? await personalEquipmentSummary(scope) : null;
   const receiptCell = (row: (typeof rows)[number], canConfirm: boolean) => {
+    if (row.receiptClosureReason) return <span className="badge">{administrativelyClosedReceipt}</span>;
     if (row.receipt) return <div className="receipt-status">
       <span className="badge active">{row.receipt.historical ? historicalReceiptLabel :
         `Confirmado em ${dateTimeInBrazil.format(row.receipt.confirmedAt)}`}</span>
@@ -786,6 +789,23 @@ export async function Deliveries({ scope, create, requestId, registered, paper =
       title={receiptTitle} content={term.content} consent={receiptConsent} employee={row.employee}
       item={{ ...preview.items[0], date: formatDay(row.deliveredAt) }}
       logo={isCompany(companyId) && <Brand company={companyId} variant="color" />} />;
+  };
+  const conferenceCell = (row: (typeof rows)[number]) => {
+    const eligible = remainingItemQuantity({ ...row, conferenceMissing: 0 });
+    if (row.trackedUsage || row.retirement || !eligible || (row.warehouseId && !row.receipt)) return null;
+    return <div className="delivery-conference">
+      <p>{row.conferenceRevision ? `${remainingItemQuantity(row)} em uso · ${row.conferenceMissing} não localizada(s)` : `${eligible} a conferir`}</p>
+      {row.conferenceUnregistered && <p>Itens físicos sem registro identificados.</p>}
+      {!own && canCheckEquipment(scope) && <details className="record-details">
+        <summary>{row.conferenceRevision ? "Corrigir conferência" : "Conferir entrega"}</summary>
+        <p>Origem em {formatDay(row.deliveredAt)} · {row.quantity} un. registradas · {eligible} elegíveis</p>
+        <ActionForm key={row.conferenceRevision} action={checkHistoricalEquipment.bind(null, companyId, row.id, row.conferenceRevision, eligible)} label="Salvar conferência">
+          <label className="field">Quantidade localizada<input type="number" name="located" required min={0} max={eligible}
+            defaultValue={row.conferenceRevision ? remainingItemQuantity(row) : undefined} /></label>
+          <label className="check"><input type="checkbox" name="unregistered" defaultChecked={row.conferenceUnregistered} /> Há itens físicos sem registro</label>
+        </ActionForm>
+      </details>}
+    </div>;
   };
   const itemCard = (row: (typeof rows)[number], allowActions: boolean) =>
     <article className={`panel personal-equipment-card${pendingIds.has(row.id) ? " awaiting-receipt" : ""}`} key={row.id} id={`entrega-${row.id}`}>
@@ -825,6 +845,7 @@ export async function Deliveries({ scope, create, requestId, registered, paper =
     {operator && registered && <p className="feedback success operation-feedback" role="status">{deliveryFeedback[registered]}</p>}
     {operator && <>
       <form className="filters" action={root} aria-label="Filtros do histórico">
+        {filters.contract && <input type="hidden" name="contrato" value={filters.contract} />}
         <label className="field">Item, colaborador, matrícula ou contrato
           <input name="q" type="search" defaultValue={filters.search} maxLength={100} />
         </label>
@@ -898,17 +919,23 @@ export async function Deliveries({ scope, create, requestId, registered, paper =
         <time className="delivery-day" dateTime={inputDay(row.deliveredAt)}>{formatDay(row.deliveredAt)}</time>,
         <time className="delivery-day" dateTime={row.createdAt.toISOString()}>{dateTimeInBrazil.format(row.createdAt)}</time>,
         row.actor.scopes[0]?.name ?? "—",
-        receiptCell(row, own && !pendingIds.has(row.id)),
-        row.retirement || row.returns.length || row.replacedWithoutReturn ? <div>
+        <>{receiptCell(row, own && !pendingIds.has(row.id))}
+          {!own && canCloseReceipt(scope) && !row.employee.active && !row.receipt && !row.receiptClosureReason && row.warehouseId && !row.retirement && remainingItemQuantity(row) > 0 &&
+            <details className="record-details"><summary>Encerrar recebimento</summary>
+              <ActionForm action={closeUnconfirmedReceipt.bind(null, companyId, row.id)} label="Encerrar administrativamente" destructive>
+                <Choose label="Motivo" name="reason" values={Object.entries(receiptClosureReasons).map(([id, name]) => ({ id, name }))} />
+              </ActionForm>
+            </details>}</>,
+        <>{conferenceCell(row)}{row.retirement || row.returns.length || row.replacedWithoutReturn ? <div>
           {row.replacedWithoutReturn > 0 && <p>{row.replacedWithoutReturn} un. substituídas sem devolução</p>}
           {row.returns.map((entry) => <p key={entry.requestId}>{entry.quantity} un. para descarte em
             {" "}<time dateTime={inputDay(entry.returnedAt)}>{formatDay(entry.returnedAt)}</time></p>)}
           {row.retirement && <details className="record-details"><summary>Retirado de uso</summary>
             <p>{retirementLabels[row.retirement.reason]} · {dateTimeInBrazil.format(row.retirement.retiredAt)}</p><p>{row.retirement.note}</p>
           </details>}
-        </div> : "—",
+        </div> : row.trackedUsage ? "—" : null}</>,
         row.proof ? <a className="text-action" href={`/comprovantes/${companyId}/${row.id}`}>Baixar</a> : "—",
-        ...(admin ? [row.receipt?.verificationCode ? "Assinado" : <RowActions id={`delivery-actions-${row.id}`}
+        ...(admin ? [row.conferenceRevision || row.receiptClosureReason ? "Registro preservado" : row.receipt?.verificationCode ? "Assinado" : <RowActions id={`delivery-actions-${row.id}`}
           label={`Ações de ${row.equipment.name} para ${row.employee.name} em ${formatDay(row.deliveredAt)}`}>
           <Link className="text-action" href={`${root}?edit=${encodeURIComponent(row.id)}`}>Editar</Link>
           {row.returnedQuantity === 0 && row.replacedWithoutReturn === 0 && <Link className="text-action danger" href={`${root}?apagar=${encodeURIComponent(row.id)}`}>Apagar</Link>}

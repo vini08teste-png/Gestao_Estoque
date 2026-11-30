@@ -7,7 +7,7 @@ import type { AccessScope } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { canGrantSupervisorAccess, managedContracts } from "@/lib/directory";
 import { requestWhere } from "@/lib/equipment-access";
-import { brazilDay, expectedByRole, formatDay, itemsInUse, plusDays, remainingItemQuantity, requestLabels, todayInBrazil } from "@/lib/equipment";
+import { brazilDay, expectedByRole, formatDay, itemsInUse, plusDays, remainingItemQuantity, requestLabels, todayInBrazil, tracksUsage } from "@/lib/equipment";
 import { historicalReceiptLabel } from "@/lib/receipt-signature";
 import { openRequestStatuses, unitDeliveryWhere, type Query } from "@/lib/reporting";
 import { employeeCompanyName, stockContractLabel } from "@/lib/organization";
@@ -116,6 +116,7 @@ export async function TeamOverview({ scope, people, search, status, filters }: {
         { warehouseId: null, historicalContractId: null } : { OR: [{ warehouseId: contract }, { historicalContractId: contract }] }] : [])] },
       select: {
         id: true, employeeId: true, equipmentId: true, quantity: true, returnedQuantity: true, replacedWithoutReturn: true, trackedUsage: true, warehouseId: true,
+        conferenceRevision: true, conferenceMissing: true, receiptClosureReason: true,
         historicalContractId: true, contractNumber: true, deliveredAt: true,
         equipment: { select: { name: true, caExpiresAt: true } }, stock: { select: { lot: { select: { expiresAt: true } },
           warehouse: { select: { name: true, contractNumber: true } } } },
@@ -141,13 +142,14 @@ export async function TeamOverview({ scope, people, search, status, filters }: {
   ] as const : [[], [], []] as const);
   const deliveriesByPerson = Map.groupBy(deliveries, ({ employeeId }) => employeeId);
   const carried = managedIds && scopedPeople.length ? await db.delivery.findMany({
-    where: { companyId: scope.companyId, employeeId, voidedAt: null, trackedUsage: true, retirement: null,
+    where: { companyId: scope.companyId, employeeId, voidedAt: null, receiptClosureReason: null, retirement: null,
       AND: [
+        { OR: [{ trackedUsage: true }, { conferenceRevision: { gt: 0 } }] },
         { OR: [{ warehouseId: null }, { warehouseId: { notIn: [...managedIds] } }] },
         { OR: [{ historicalContractId: null }, { historicalContractId: { notIn: [...managedIds] } }] },
         { OR: [{ receipt: { isNot: null } }, { warehouseId: null }] },
       ] },
-    select: { employeeId: true, equipmentId: true, quantity: true, returnedQuantity: true, replacedWithoutReturn: true,
+    select: { employeeId: true, equipmentId: true, quantity: true, returnedQuantity: true, replacedWithoutReturn: true, conferenceMissing: true,
       equipment: { select: { name: true } } },
   }) : [];
   const carriedByPerson = Map.groupBy(carried, ({ employeeId }) => employeeId);
@@ -158,9 +160,9 @@ export async function TeamOverview({ scope, people, search, status, filters }: {
   const members = scopedPeople.map((person) => {
     const delivered = deliveriesByPerson.get(person.id) ?? [];
     const eligible = itemsInUse(delivered.filter(({ receipt, warehouseId }) => receipt || !warehouseId));
-    const current = eligible.filter(({ trackedUsage }) => trackedUsage);
-    const legacy = eligible.filter(({ trackedUsage }) => !trackedUsage);
-    const waiting = itemsInUse(delivered.filter(({ receipt, warehouseId }) => warehouseId && !receipt));
+    const current = eligible.filter(tracksUsage);
+    const legacy = eligible.filter((row) => !tracksUsage(row));
+    const waiting = itemsInUse(delivered.filter(({ receipt, warehouseId, receiptClosureReason }) => warehouseId && !receipt && !receiptClosureReason));
     const open = requestsByPerson.get(person.id) ?? [];
     const unitRules = [...(expectedByUnit.get(null) ?? []), ...ruleUnits(person).flatMap((id) => expectedByUnit.get(id) ?? [])];
     const byItem = person.active ? expectedByRole(unitRules, person.jobTitle) : [];
@@ -179,11 +181,14 @@ export async function TeamOverview({ scope, people, search, status, filters }: {
     for (const row of waiting) {
       toConfirm.set(row.equipmentId, (toConfirm.get(row.equipmentId) ?? 0) + remainingItemQuantity(row));
     }
+    const review = new Map<string, number>();
+    for (const row of legacy) review.set(row.equipmentId, (review.get(row.equipmentId) ?? 0) + remainingItemQuantity(row));
     const checklist = byItem.sort((a, b) => a.equipment.name.localeCompare(b.equipment.name, "pt-BR")).map((rule) => {
       const confirmed = inUse.get(rule.equipmentId) ?? 0;
       const waiting = toConfirm.get(rule.equipmentId) ?? 0;
-      const missing = Math.max(0, rule.quantity - confirmed - waiting);
-      return { ...rule, missing, waiting, confirmed };
+      const toReview = review.get(rule.equipmentId) ?? 0;
+      const missing = Math.max(0, rule.quantity - confirmed - waiting - toReview);
+      return { ...rule, missing, waiting, confirmed, toReview };
     });
     const validity = [...current, ...waiting].filter((row) =>
       [row.equipment.caExpiresAt, row.stock?.lot.expiresAt].some((date) => date && date <= deadline)).length;
@@ -291,6 +296,7 @@ export async function TeamOverview({ scope, people, search, status, filters }: {
                   rows={[...carriedItems].map(([id, item]) => [id, item.name, item.quantity])} empty="" />
               </details>}
               {legacy.length > 0 && <details className="record-details"><summary>Registros anteriores a conferir ({legacy.length})</summary>
+                <Link className="text-action" href={`/${scope.companyId}/entregas?q=${encodeURIComponent(person.registration)}`}>Conferir entregas no histórico</Link>
                 <TeamTable label="Registros anteriores a conferir" columns={["Item", "Qtd.", "Data da entrega"]}
                   rows={legacy.map((row) => [row.id, row.equipment.name, remainingItemQuantity(row), formatDay(row.deliveredAt)])} empty="" />
               </details>}</> },
@@ -299,10 +305,10 @@ export async function TeamOverview({ scope, people, search, status, filters }: {
               rows={open.map((item) => [item.id, <>{item.equipment?.name ?? item.requestedItem ?? missingValue}<br />
                 <small>{item.contract ? stockContractLabel(item.contract) : "Contrato não informado"}</small></>, item.quantity,
                 formatDay(brazilDay(item.openedAt)), requestLabels[item.status]])} empty="Nenhum pedido em aberto." /> },
-            { label: "Itens esperados", content: <TeamTable label="Itens esperados" columns={["Item", "Qtd. esperada", "Em uso", "A confirmar", "Situação"]}
-              rows={checklist.map((item) => [item.equipmentId, item.equipment.name, item.quantity, item.confirmed, item.waiting,
+            { label: "Itens esperados", content: <TeamTable label="Itens esperados" columns={["Item", "Qtd. esperada", "Em uso", "A confirmar", "A conferir", "Situação"]}
+              rows={checklist.map((item) => [item.equipmentId, item.equipment.name, item.quantity, item.confirmed, item.waiting, item.toReview,
                 item.missing ? <span className="badge deadline-danger">Faltam {item.missing} un.</span> :
-                  item.confirmed >= item.quantity ? "Recebido" : <span className="badge deadline-warning">A confirmar</span>,
+                  item.confirmed >= item.quantity ? "Em uso" : <span className="badge deadline-warning">{item.toReview ? "Aguardando conferência" : "A confirmar"}</span>,
               ])} empty={expectedEmpty} /> },
           ]} />
       </details>;

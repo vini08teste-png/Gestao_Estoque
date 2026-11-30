@@ -230,9 +230,11 @@ export async function grantSupervisorAccess(companyId: string, employeeId: strin
       if (role === access.role) return;
       await tx.userScope.update({
         where: { companyId_userId: { companyId, userId: access.userId } },
-        data: { role, allUnits: false, units: { deleteMany: {} } },
+        data: { role },
       });
-      await organizationEvent(tx, companyId, actor, employeeId, "ACCESS_CHANGED", { userId: access.userId, before: access.role, after: role });
+      await organizationEvent(tx, companyId, actor, employeeId, "ACCESS_CHANGED", {
+        userId: access.userId, before: access.role, after: role, operationalAssignments: hasAssignment,
+      });
       return;
     }
     const email = emailAddress(data);

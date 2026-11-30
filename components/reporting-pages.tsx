@@ -10,8 +10,8 @@ import { PageHeading } from "@/components/ui/page-heading";
 import { canAdminister, type AccessScope } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { contractStockWhere, employeesWhere, unitsWhere } from "@/lib/directory";
-import { handlesStock, hasPersonalEquipment, pendingReceiptWhere } from "@/lib/equipment-access";
-import { formatDay, inputDay, plusDays, remainingItemQuantity, requestLabels, todayInBrazil } from "@/lib/equipment";
+import { conferenceQueue, handlesStock, hasPersonalEquipment, pendingReceiptWhere } from "@/lib/equipment-access";
+import { administrativelyClosedReceipt, formatDay, inputDay, plusDays, remainingItemQuantity, requestLabels, todayInBrazil } from "@/lib/equipment";
 import { isCompany, personalEquipmentTitle, roles } from "@/lib/organization";
 import { historicalReceiptLabel } from "@/lib/receipt-signature";
 import { defaultStockMinimum, requestStockAvailability, stockAlerts, stockBalances, stockDemand } from "@/lib/stock-availability";
@@ -73,7 +73,7 @@ export async function Dashboard({ scope }: { scope: AccessScope }) {
   const openRequests = { ...unitRequestWhere(scope, "", personal), status: { in: [...openRequestStatuses()] } };
   const unconfirmed = await pendingReceiptWhere(deliveryScope);
   const deliveryFields = {
-    id: true, quantity: true, returnedQuantity: true, replacedWithoutReturn: true, deliveredAt: true, warehouseId: true, receipt: { select: { historical: true } },
+    id: true, quantity: true, returnedQuantity: true, replacedWithoutReturn: true, deliveredAt: true, warehouseId: true, receiptClosureReason: true, receipt: { select: { historical: true } },
     employee: { select: { name: true } }, equipment: { select: { name: true } },
   } as const;
   const operationalQueue = scope.role === "SUPERVISOR" || scope.role === "WAREHOUSE";
@@ -120,6 +120,7 @@ export async function Dashboard({ scope }: { scope: AccessScope }) {
     `${base}/alertas?tipo=demanda`, "list_alt"] as const;
   const receiptPath = personal ? `${base}/meus-epis${receipts ? "#itens-a-confirmar" : ""}` :
     team ? `${base}/colaboradores?pendencia=confirmacao` : reportLink("pendencias");
+  const reviewTotal = personal ? summary?.toReview ?? 0 : (await conferenceQueue(deliveryScope)).reduce((sum, row) => sum + remainingItemQuantity(row), 0);
   const cards = personal ? [
     ["Recebimentos a confirmar", receipts, receiptPath, "inventory_2"],
     ["Unidades de itens em uso", summary?.inUse ?? 0, `${base}/meus-epis#itens-em-uso`, "shield"],
@@ -173,7 +174,8 @@ export async function Dashboard({ scope }: { scope: AccessScope }) {
         <h2 id="dashboard-summary">{personal ? "Meu resumo" : "Resumo da operação"}</h2>
         {!personal && <Link className="text-action" href={`${base}/relatorios`}>Abrir relatórios</Link>}
       </div>
-      <div className={`stats task-stats ${personal ? "personal-alerts" : ""}`}>{[...cards, ...(!personal ? [demandCard] : [])].map(([label, value, href, icon], index) => <Link className={`stat task-stat${personal && index === 0 && receipts > 0 ? " dashboard-desktop" : ""}`} key={label} href={href}>
+      <div className={`stats task-stats ${personal ? "personal-alerts" : ""}`}>{[...cards, ...(!personal ? [demandCard] : []),
+        ...(reviewTotal ? [["Unidades a conferir", reviewTotal, personal ? `${base}/meus-epis#itens-a-conferir` : reportLink("pendencias"), "shield"] as const] : [])].map(([label, value, href, icon], index) => <Link className={`stat task-stat${personal && index === 0 && receipts > 0 ? " dashboard-desktop" : ""}`} key={label} href={href}>
         <span className="task-stat-icons"><span><Icon name={icon} /></span><Icon name="expand_more" /></span>
         <strong className="metric-value">{value}</strong><span className="metric-label">{label}</span>
       </Link>)}</div>
@@ -207,7 +209,7 @@ export async function Dashboard({ scope }: { scope: AccessScope }) {
             {latest.map((row) => <li key={row.id}>
               <div>
                 <span><strong>{row.equipment.name}</strong><small>{detail(row.employee.name, row.quantity)} · {formatDay(row.deliveredAt)}</small></span>
-                {row.returnedQuantity === row.quantity ? <span className="badge">Devolvido para descarte</span> :
+                {row.receiptClosureReason ? <span className="badge">{administrativelyClosedReceipt}</span> : row.returnedQuantity === row.quantity ? <span className="badge">Devolvido para descarte</span> :
                   <span className={`badge ${row.receipt ? "active" : row.warehouseId ? "deadline-warning" : ""}`}>
                     {row.receipt?.historical ? historicalReceiptLabel : row.receipt ? "Confirmado" :
                       row.warehouseId ? "Aguardando confirmação" : "Entrega anterior"}
@@ -329,9 +331,12 @@ export async function Alerts({ scope, query }: { scope: AccessScope; query: Quer
     ca: "Na janela consultada",
     lote: "Na janela consultada",
   };
+  const reviewCount = error ? 0 : (await conferenceQueue(unitDeliveryWhere(scope, unit))).length;
   return <>
     <PageHeading title="Alertas" description="Estoque e validades"
       action={!error && <Link className="button" href={reportPath}>Relatório de vencimentos</Link>} />
+    {reviewCount > 0 && <p className="feedback info operation-feedback">{reviewCount} entrega(s) anterior(es) a conferir. <Link className="text-action"
+      href={`/${scope.companyId}/relatorios${params({ tipo: "pendencias", unidade: unit })}`}>Consultar pendências</Link></p>}
     <form action={root} className="filters">
       {category !== "todos" && <input type="hidden" name="tipo" value={category} />}
       <UnitSelect units={units} selected={unit} />
@@ -457,7 +462,7 @@ export async function Reports({ scope, query }: { scope: AccessScope; query: Que
       <button className="button" type="submit">{individual ? "Gerar ficha" : "Aplicar filtros"}</button>
     </form>
     {error && <p className="feedback error" role="alert">{error}</p>}
-    {!individual && kind === "pendencias" && <p className="report-hint">Solicitações em aberto e entregas aguardando confirmação de recebimento.</p>}
+    {!individual && kind === "pendencias" && <p className="report-hint">Solicitações em aberto, recebimentos a confirmar e entregas anteriores a conferir.</p>}
     {!individual && kind === "vencimentos" && <p className="report-hint">Sem data final, o relatório usa a janela de alerta da empresa.</p>}
     {data && <section className="panel" aria-label={reportLabels[kind]}>
       <p className="report-count">{data.rows.length} {data.rows.length === 1 ? "registro" : "registros"}

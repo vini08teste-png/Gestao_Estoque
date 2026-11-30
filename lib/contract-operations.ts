@@ -13,7 +13,7 @@ export async function contractPending(tx: Prisma.TransactionClient, companyId: s
     tx.stock.aggregate({ where: { companyId, warehouseId: id }, _sum: { quantity: true } }),
     tx.equipmentRequest.count({ where: { companyId, OR: [{ contractId: id }, { contractId: null, unitId }],
       status: { in: ["WAITING_CATALOG", "PENDING_APPROVAL", "WAITING_DELIVERY"] } } }),
-    tx.delivery.findMany({ where: { companyId, warehouseId: id, voidedAt: null, receipt: null, retirement: null },
+    tx.delivery.findMany({ where: { companyId, warehouseId: id, voidedAt: null, receipt: null, receiptClosureReason: null, retirement: null },
       select: { quantity: true, returnedQuantity: true, replacedWithoutReturn: true } }),
     tx.employee.count({ where: { companyId, active: true,
       OR: [{ contractId: id }, { contractLinks: { some: { warehouseId: id } } }] } }),
