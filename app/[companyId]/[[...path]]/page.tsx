@@ -5,7 +5,6 @@ import { grantSupervisorAccess, removeEmployee, removeUserAccess, resetUserPassw
 import { AccessScopeFields } from "@/components/access-scope-fields";
 import { ActionForm } from "@/components/action-form";
 import { Catalog, Deliveries, ExpectedItems, Inventory, Requests, Rules } from "@/components/equipment-pages";
-import { BulkConference } from "@/components/bulk-conference";
 import { EmployeeContractFields } from "@/components/employee-contract-fields";
 import { withoutContractKey } from "@/lib/contract-requests";
 import { EquipmentConference } from "@/components/equipment-conference";
@@ -242,8 +241,6 @@ async function Employees({ scope, edit, supervisorAccess, query, status, filters
     <>
       <Heading title={title} description={team ? undefined : scope.company.name}
         action={canCreate && <NewLink base={base}>Novo colaborador</NewLink>} />
-      {/* CONFERÊNCIA RÁPIDA (TEMPORÁRIA) */}
-      {admin && <BulkConference scope={scope} done={typeof filters.conferidas === "string" && /^\d{1,6}$/.test(filters.conferidas) ? Number(filters.conferidas) : 0} />}
       {admin && typeof filters.cancelados === "string" && /^\d+$/.test(filters.cancelados) && Number(filters.cancelados) > 0 &&
         <p className="feedback success operation-feedback" role="status">{filters.resultado === "desativado" ? "Desligamento registrado." : "Contrato atualizado."} {Number(filters.cancelados) === 1 ?
           "1 solicitação anterior foi cancelada." : `${filters.cancelados} solicitações anteriores foram canceladas.`}</p>}
