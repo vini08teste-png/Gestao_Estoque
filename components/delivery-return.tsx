@@ -39,7 +39,7 @@ export async function DeliveryReturnDialog({ scope, deliveryId, back }: { scope:
     select: { expiresAt: true, blocked: true, equipment: { select: { active: true } } } }) : null;
   const reusable = !row.retirement && Boolean(lot && !lot.blocked && lot.equipment.active && (!lot.expiresAt || lot.expiresAt >= today));
   const unavailable = contract && !contract.active ? closedContractReturn : row.replacementRequests.length ? "Há uma troca em aberto para esta entrega. Conclua ou cancele a troca antes da devolução." :
-      !remaining ? "Não há unidades em uso nesta entrega." : "";
+      !remaining ? (row.retirement ? "As unidades retiradas de uso desta entrega já foram devolvidas." : "Não há unidades em uso nesta entrega.") : "";
   return <ContractClosureDialog back={back} title="Registrar devolução" backLabel="Voltar"
     contract={`${row.employee.name} · Matrícula ${row.employee.registration}`}>
     <dl className="return-summary">

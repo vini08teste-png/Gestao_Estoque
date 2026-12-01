@@ -1121,6 +1121,9 @@ test("troca registra a data de devolução e conserva o saldo do item recebido p
   await page.getByRole("button", { name: "Confirmar entrega" }).click();
   expect((await handledRequest()).status).toBe("WAITING_DELIVERY");
   await returnedAt.fill("2025-04-11");
+  // Sem movimentação de baixa, o lote de origem não é identificado: o retorno ao estoque fica indisponível.
+  await expect(page.getByLabel(/Apto para reutilização/)).toBeDisabled();
+  await page.getByLabel("Descarte", { exact: true }).check();
   await page.getByRole("button", { name: "Confirmar entrega" }).click();
   await expect(page.getByText("Entrega registrada e saldo atualizado.")).toBeVisible();
   expect(await handledRequest()).toMatchObject({ status: "COMPLETED", itemReturn: {

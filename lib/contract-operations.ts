@@ -11,9 +11,8 @@ export const operatingContracts = (scope: AccessScope): Prisma.WarehouseWhereInp
 export async function contractPending(tx: Prisma.TransactionClient, companyId: string, id: string, unitId: string) {
   const [stock, requests, receipts, people, transfers] = await Promise.all([
     tx.stock.aggregate({ where: { companyId, warehouseId: id }, _sum: { quantity: true } }),
-    tx.equipmentRequest.count({ where: { companyId, OR: [{ contractId: id }, { contractId: null, unitId, employee: { OR: [
-      { contractId: id }, { contractLinks: { some: { warehouseId: id } } }, { contractId: null, contractLinks: { none: {} } },
-    ] } }],
+    // Pedido antigo sem contrato tem origem desconhecida: pesa em todos os contratos da unidade até o tratamento administrativo.
+    tx.equipmentRequest.count({ where: { companyId, OR: [{ contractId: id }, { contractId: null, unitId }],
       status: { in: ["WAITING_CATALOG", "PENDING_APPROVAL", "WAITING_DELIVERY"] } } }),
     tx.delivery.findMany({ where: { companyId, warehouseId: id, voidedAt: null, receipt: null, receiptClosureReason: null, retirement: null },
       select: { quantity: true, returnedQuantity: true, replacedWithoutReturn: true } }),

@@ -19,7 +19,7 @@ async function logout(page: Page) {
   await expect(page).toHaveURL(/\/login$/);
 }
 
-test("transferência cancela pedidos antigos sem contrato e o desligamento cancela todos os pedidos abertos", async ({ page }) => {
+test("pedido sem contrato não é atribuído na transferência e o desligamento cancela todos os pedidos abertos", async ({ page }) => {
   test.setTimeout(120_000);
   const db = testDb();
   try {
@@ -31,45 +31,93 @@ test("transferência cancela pedidos antigos sem contrato e o desligamento cance
     const [legacy, current] = await Promise.all([request(null, "Pedido antigo sem contrato"), request(s.warehouse.id, "Pedido do contrato")]);
     await login(page, admin);
 
-    // Pedido antigo sem contrato de um colaborador de outro contrato não bloqueia o encerramento do contrato novo.
+    // Origem desconhecida: o pedido sem contrato pesa em todos os contratos da unidade até o tratamento administrativo.
     await page.goto(`/tsa/estoque?acao=encerrar&contrato=${target.id}`);
-    await expect(page.getByRole("dialog", { name: "Encerrar contrato" })).toContainText(/Solicitações pendentes0/);
+    await expect(page.getByRole("dialog", { name: "Encerrar contrato" })).toContainText("Consultar solicitações do contrato1");
     await page.goto(`/tsa/estoque?acao=encerrar&contrato=${s.warehouse.id}`);
-    await expect(page.getByRole("dialog", { name: "Encerrar contrato" })).toContainText(/Consultar solicitações do contrato2/);
+    await expect(page.getByRole("dialog", { name: "Encerrar contrato" })).toContainText("Consultar solicitações do contrato2");
 
-    // Transferência: o pedido sem contrato pertence ao contrato principal anterior.
+    // Transferência: só o pedido do contrato anterior é cancelado; o pedido sem contrato é preservado.
     await page.goto(`/tsa/colaboradores?edit=${s.worker.id}`);
     await page.getByLabel("Contrato", { exact: true }).selectOption(target.id);
     await expect(page.locator(`input[name="additionalContract"][value="${s.warehouse.id}"]`)).not.toBeChecked();
     await expect(page.locator(".contract-change-warning")).toHaveText(
-      "Este colaborador possui 2 solicitações abertas no contrato anterior. Elas serão canceladas automaticamente após a transferência.");
+      "Este colaborador possui 1 solicitação aberta no contrato anterior. Ela será cancelada automaticamente após a transferência.");
     await page.getByRole("button", { name: "Salvar", exact: true }).click();
-    await expect(page.getByRole("status")).toHaveText("Contrato atualizado. 2 solicitações anteriores foram canceladas.");
-    for (const row of await db.equipmentRequest.findMany({ where: { id: { in: [legacy.id, current.id] } } })) {
-      expect(row).toMatchObject({ status: "CANCELLED", decisionNote: "Cancelado automaticamente por mudança de contrato." });
-    }
+    await expect(page.getByRole("status")).toHaveText("Contrato atualizado. 1 solicitação anterior foi cancelada.");
+    expect(await db.equipmentRequest.findUniqueOrThrow({ where: { companyId_id: { companyId, id: current.id } } })).toMatchObject({
+      status: "CANCELLED", decisionNote: "Cancelado automaticamente por mudança de contrato." });
+    expect(await db.equipmentRequest.findUniqueOrThrow({ where: { companyId_id: { companyId, id: legacy.id } } })).toEqual(legacy);
 
-    // Desligamento pelo cadastro: aviso prévio e cancelamento de todos os pedidos abertos.
+    // Desligamento pelo cadastro: aviso prévio e cancelamento de todos os pedidos abertos da pessoa, com ou sem contrato.
     const fresh = await request(target.id, "Pedido do contrato novo");
     await page.goto(`/tsa/colaboradores?edit=${s.worker.id}`);
     await page.getByLabel("Cadastro ativo").uncheck();
     await expect(page.locator(".contract-change-warning")).toHaveText(
-      "Este colaborador possui 1 solicitação aberta. Ela será cancelada automaticamente com o desligamento.");
+      "Este colaborador possui 2 solicitações abertas. Elas serão canceladas automaticamente com o desligamento.");
     await page.getByRole("button", { name: "Salvar", exact: true }).click();
     await expect(page.getByRole("status").filter({ hasText: "Desligamento registrado." })).toHaveText(
-      "Desligamento registrado. 1 solicitação anterior foi cancelada.");
-    expect(await db.equipmentRequest.findUniqueOrThrow({ where: { companyId_id: { companyId, id: fresh.id } } })).toMatchObject({
-      status: "CANCELLED", decisionNote: "Cancelado automaticamente pelo desligamento do colaborador." });
+      "Desligamento registrado. 2 solicitações anteriores foram canceladas.");
+    for (const row of await db.equipmentRequest.findMany({ where: { id: { in: [fresh.id, legacy.id] } } })) {
+      expect(row).toMatchObject({ status: "CANCELLED", decisionNote: "Cancelado automaticamente pelo desligamento do colaborador." });
+    }
     const event = await db.equipmentEvent.findFirstOrThrow({ where: { companyId, subjectId: fresh.id, kind: "CANCELLED" } });
     expect(event.actorId).toBe(admin.id);
     expect(JSON.parse(event.note!)).toMatchObject({ automatic: true, deactivation: true, employeeId: s.worker.id, previousStatus: "WAITING_DELIVERY" });
 
-    // Desligamento pela janela de desativação também cancela, inclusive pedidos sem contrato.
+    // Desligamento pela janela de desativação também cancela.
     await page.goto(`/tsa/colaboradores?apagar=${s.outside.id}`);
     await page.getByRole("button", { name: "Desativar colaborador" }).click();
     await expect(page).toHaveURL(/resultado=desativado&cancelados=1/);
     expect(await db.equipmentRequest.findUniqueOrThrow({ where: { companyId_id: { companyId, id: s.outsideRequest.id } } })).toMatchObject({
       status: "CANCELLED", decisionNote: "Cancelado automaticamente pelo desligamento do colaborador." });
+  } finally { await db.$disconnect(); }
+});
+
+test("administrador consulta e cancela em lote pedidos abertos de colaboradores inativos", async ({ page }) => {
+  test.setTimeout(90_000);
+  const db = testDb();
+  try {
+    const s = await seedScenario(db);
+    const admin = await createAdmin(db, companyId, s.tag);
+    const former = await db.employee.create({ data: { companyId, unitId: s.unit.id, name: `Desligado ${s.tag}`, registration: `${s.tag}-DESL`,
+      department: "Operação", jobTitle: "Auxiliar", contractId: s.warehouse.id, active: false } });
+    const request = (status: "WAITING_DELIVERY" | "PENDING_APPROVAL" | "COMPLETED") => db.equipmentRequest.create({ data: { companyId, id: randomUUID(),
+      employeeId: former.id, unitId: s.unit.id, contractId: s.warehouse.id, equipmentId: s.uniform.item.id, quantity: 1, reason: `Antigo ${status}`, status } });
+    const [, , completed] = await Promise.all([request("WAITING_DELIVERY"), request("PENDING_APPROVAL"), request("COMPLETED")]);
+    const openInactive = { companyId, status: { in: ["WAITING_CATALOG" as const, "PENDING_APPROVAL" as const, "WAITING_DELIVERY" as const] }, employee: { active: false } };
+    const expected = await db.equipmentRequest.count({ where: openInactive });
+    await login(page, admin);
+    await page.goto("/tsa/solicitacoes");
+    const panel = page.getByRole("region", { name: "Tratamento administrativo" });
+    await expect(panel.getByRole("link", { name: `Colaboradores inativos: ${expected} solicitações abertas` })).toBeVisible();
+    await panel.getByRole("link", { name: /Colaboradores inativos/ }).click();
+    await expect(page).toHaveURL(/tratamento=inativos/);
+    await expect(page.getByRole("article").filter({ hasText: `Desligado ${s.tag}` })).toHaveCount(2);
+    await expect(panel).toContainText(`Serão canceladas ${expected} solicitações abertas`);
+
+    // A lista muda antes da confirmação: nada é cancelado.
+    await request("WAITING_DELIVERY");
+    await panel.getByRole("button", { name: `Cancelar ${expected} solicitações` }).click();
+    await expect(panel.getByRole("alert")).toContainText("A lista mudou. Revise a quantidade e confirme novamente.");
+    expect(await db.equipmentRequest.count({ where: openInactive })).toBe(expected + 1);
+
+    await page.reload();
+    await panel.getByRole("button", { name: `Cancelar ${expected + 1} solicitações` }).click();
+    await expect(page).toHaveURL(new RegExp(`tratamento=inativos&cancelados=${expected + 1}`));
+    await expect(panel.getByRole("status")).toContainText(`${expected + 1} solicitações canceladas.`);
+    expect(await db.equipmentRequest.count({ where: openInactive })).toBe(0);
+    expect((await db.equipmentRequest.findUniqueOrThrow({ where: { companyId_id: { companyId, id: completed.id } } })).status).toBe("COMPLETED");
+    const cancelledIds = (await db.equipmentRequest.findMany({ where: { companyId, employeeId: former.id, status: "CANCELLED" }, select: { id: true } })).map(({ id }) => id);
+    const events = await db.equipmentEvent.findMany({ where: { companyId, kind: "CANCELLED", subjectId: { in: cancelledIds } } });
+    expect(events).toHaveLength(3);
+    expect(events.every((event) => event.actorId === admin.id && JSON.parse(event.note!).batch === true && JSON.parse(event.note!).group === "inativos")).toBe(true);
+    await logout(page);
+
+    // Outros perfis não têm o tratamento.
+    await login(page, s.manager);
+    await page.goto("/tsa/solicitacoes?tratamento=inativos");
+    await expect(page.getByRole("region", { name: "Tratamento administrativo" })).toHaveCount(0);
   } finally { await db.$disconnect(); }
 });
 
@@ -142,11 +190,33 @@ test("item retirado de uso é devolvido só como indisponível e a correção fi
     await dialog.getByLabel(/Apto/).evaluate((input: HTMLInputElement) => { input.disabled = false; input.checked = true; });
     await dialog.getByRole("button", { name: "Registrar devolução" }).click();
     await expect(dialog.getByRole("alert")).toContainText("Registre a devolução como indisponível.");
+    const events = await db.equipmentEvent.findMany({ where: { companyId, subjectId: delivery.id }, orderBy: { occurredAt: "asc" } });
     await page.goto(`/tsa/entregas?devolver=${delivery.id}`);
+    // Formulário aberto em outra aba antes da devolução: a segunda tentativa é recusada.
+    const second = await page.context().newPage();
+    await second.goto(`/tsa/entregas?devolver=${delivery.id}`);
     await dialog.getByRole("button", { name: "Registrar devolução" }).click();
-    await expect(dialog).toContainText("Não há unidades em uso nesta entrega.");
-    expect(await db.independentReturn.findFirstOrThrow({ where: { companyId, deliveryId: delivery.id } })).toMatchObject({ condition: "indisponivel", quantity: 1 });
+    await expect(dialog).toContainText("As unidades retiradas de uso desta entrega já foram devolvidas.");
+    const stale = second.getByRole("dialog", { name: "Registrar devolução" });
+    await stale.getByRole("button", { name: "Registrar devolução" }).click();
+    await expect(stale.getByRole("alert")).toContainText("O registro mudou");
+    await second.close();
+    // Uma única devolução física, sem saldo negativo, sem disponibilizar o material e preservando os eventos anteriores.
+    expect(await db.independentReturn.findMany({ where: { companyId, deliveryId: delivery.id }, select: { condition: true, quantity: true, lotId: true } }))
+      .toEqual([{ condition: "indisponivel", quantity: 1, lotId: s.uniform.lot.id }]);
+    const after = await db.delivery.findUniqueOrThrow({ where: { companyId_id: { companyId, id: delivery.id } } });
+    expect(after.quantity - after.returnedQuantity - after.replacedWithoutReturn).toBe(0);
+    expect(await db.stockMovement.count({ where: { companyId, returnId: { not: null }, independentReturn: { deliveryId: delivery.id } } })).toBe(0);
     expect(await balance()).toBe(before);
+    const latest = await db.equipmentEvent.findMany({ where: { companyId, subjectId: delivery.id }, orderBy: { occurredAt: "asc" } });
+    expect(latest.slice(0, events.length)).toEqual(events);
+    expect(latest.slice(events.length).map(({ kind }) => kind)).toEqual(["INDEPENDENT_RETURN_RECORDED"]);
+    expect(JSON.parse(latest.at(-1)!.note!)).toMatchObject({ retired: true, condition: "indisponivel" });
+    await logout(page);
+    // A quantidade em uso não muda: o item retirado já estava fora de uso antes da devolução.
+    await login(page, s.employeeAccount);
+    await page.goto("/tsa/meus-epis");
+    await expect(page.getByRole("region", { name: "Itens em uso" })).not.toContainText(s.uniform.item.name);
     await logout(page);
 
     // Ficha de papel com devolução: colaborador e item não podem mais ser trocados na correção.

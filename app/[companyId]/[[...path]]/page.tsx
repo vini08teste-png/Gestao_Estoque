@@ -6,6 +6,7 @@ import { AccessScopeFields } from "@/components/access-scope-fields";
 import { ActionForm } from "@/components/action-form";
 import { Catalog, Deliveries, ExpectedItems, Inventory, Requests, Rules } from "@/components/equipment-pages";
 import { EmployeeContractFields } from "@/components/employee-contract-fields";
+import { withoutContractKey } from "@/lib/contract-requests";
 import { EquipmentConference } from "@/components/equipment-conference";
 import { Alerts, Dashboard, Reports } from "@/components/reporting-pages";
 import { RowActions } from "@/components/row-actions";
@@ -205,10 +206,7 @@ async function Employees({ scope, edit, supervisorAccess, query, status, filters
                 <EmployeeContractFields units={units} contracts={contracts} initialUnit={current?.unitId ?? soleManaged?.unitId ?? ""}
                   initialContract={current?.contractId ?? soleManaged?.id ?? ""} fixedContract={Boolean(soleManaged)}
                   links={admin ? current?.contractLinks ?? [] : undefined}
-                  openRequests={openRequests.reduce<Record<string, number>>((all, { contractId, _count }) => {
-                    const key = contractId ?? current?.contractId ?? "";
-                    return key ? { ...all, [key]: (all[key] ?? 0) + _count } : all;
-                  }, {})} />
+                  openRequests={Object.fromEntries(openRequests.map(({ contractId, _count }) => [contractId ?? withoutContractKey, _count]))} />
                 <TextField name="jobTitle" label="Função" value={current?.jobTitle} />
               </div>
               <ActiveField active={current?.active} />
@@ -462,7 +460,9 @@ export default async function CompanyPage({ params, searchParams }: {
     solicitacoes: <Requests scope={scope} edit={edit} status={typeof search.status === "string" ? search.status : ""}
       queue={typeof search.fila === "string" ? search.fila : ""} sent={search.enviada === "1"}
       contract={typeof search.contrato === "string" ? search.contrato.slice(0, 120) : ""}
-      unit={typeof search.unidade === "string" ? search.unidade.slice(0, 120) : ""} />,
+      unit={typeof search.unidade === "string" ? search.unidade.slice(0, 120) : ""}
+      treatment={typeof search.tratamento === "string" ? search.tratamento : ""}
+      cancelled={typeof search.cancelados === "string" && /^\d{1,5}$/.test(search.cancelados) ? Number(search.cancelados) : 0} />,
     "meus-epis": <Deliveries scope={scope} create={false} requestId="" registered="" personal retired={search.retirado === "1"} />,
     "minhas-solicitacoes": <Requests scope={scope} edit={edit} status={typeof search.status === "string" ? search.status : ""}
       sent={search.enviada === "1"} personal />,

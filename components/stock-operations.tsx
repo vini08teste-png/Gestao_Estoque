@@ -97,7 +97,7 @@ export async function StockOperation({ scope, operation, warehouseId, lotId, vie
     const id = encodeURIComponent(contract.id);
     const items = {
       stock: ["Unidades no estoque", "Transfira o saldo para outro contrato ou ajuste a posição em Estoque.", `${root}?contrato=${id}`, "Consultar saldo do contrato"],
-      requests: ["Solicitações pendentes", "Atenda, encaminhe para outro contrato do colaborador ou cancele em Solicitações.", `/${companyId}/solicitacoes?status=aberto&contrato=${id}`, "Consultar solicitações do contrato"],
+      requests: ["Solicitações pendentes", "Atenda, encaminhe para outro contrato do colaborador ou cancele em Solicitações. Pedidos antigos sem contrato contam para todos os contratos da unidade até serem tratados.", `/${companyId}/solicitacoes?status=aberto&contrato=${id}`, "Consultar solicitações do contrato"],
       receipts: ["Entregas a confirmar", "O colaborador confirma em Meus EPIs. Se ele foi desligado, encerre o recebimento administrativamente no Histórico.",
         `/${companyId}/entregas?recebimento=pendente&contrato=${id}`, "Consultar recebimentos do contrato"],
       people: ["Colaboradores ativos vinculados", "Altere o contrato do cadastro ou desative o colaborador em Colaboradores.", `/${companyId}/colaboradores?contrato=${id}&status=ativo`, "Consultar colaboradores do contrato"],

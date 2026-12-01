@@ -716,6 +716,10 @@ tbody tr + tr { border-top: 1px solid var(--line); }
 .return-summary dd { margin: 0; overflow-wrap: anywhere; }
 .contract-closure-note { margin: var(--space-3) 0; padding: var(--space-2) var(--space-3); border-radius: var(--radius-control); background: var(--info-bg); color: var(--info); font-size: .875rem; }
 .contract-change-warning { grid-column: 1 / -1; background: var(--warning-bg); color: var(--warning); }
+.request-treatment { display: grid; gap: 12px; }
+.request-treatment ul { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.request-treatment li { display: grid; gap: 2px; }
+.request-treatment small { color: var(--muted); }
 .self-registered, .return-unavailable small { color: var(--muted); }
 .return-unavailable { margin: var(--space-1) 0 0; }
 @media (max-width: 740px) {

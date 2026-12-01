@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { withoutContractKey } from "@/lib/contract-requests";
 
 export function EmployeeContractFields({ units, contracts, initialUnit, initialContract, fixedContract = false, links, openRequests = {} }: {
   units: { id: string; name: string; active: boolean }[];
@@ -31,7 +32,9 @@ export function EmployeeContractFields({ units, contracts, initialUnit, initialC
       setDeactivating(false);
       const selected = new Set([String(new FormData(form).get("contract") ?? ""),
         ...[...form.querySelectorAll<HTMLInputElement>('input[name="additionalContract"]')].filter((box) => box.checked).map((box) => box.value)]);
-      setCancelled(Object.entries(openRequests).reduce((total, [contract, count]) => total + (selected.has(contract) ? 0 : count), 0));
+      // Pedidos sem contrato não são atribuídos a nenhum contrato: só o desligamento os cancela.
+      setCancelled(Object.entries(openRequests).reduce((total, [contract, count]) =>
+        total + (contract === withoutContractKey || selected.has(contract) ? 0 : count), 0));
     };
     form?.addEventListener("reset", reset);
     form?.addEventListener("change", update);

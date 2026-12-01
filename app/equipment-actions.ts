@@ -15,6 +15,7 @@ import { canCheckEquipment, canCloseReceipt, canSetContractMinimum, canSetStockM
 import { allocateConference, brazilDay, jobTitleKey, receiptClosureReasons, remainingItemQuantity, retirementLabels, todayInBrazil, unregisteredLimit } from "@/lib/equipment";
 import { conferenceGroups, conferenceOrder, conferenceRowSelect, conferenceWhere } from "@/lib/equipment-check";
 import { closedContractReturn, deliveryOriginLot } from "@/lib/delivery-returns";
+import { isTreatmentGroup, treatmentGroups, treatmentToken, treatmentWhere } from "@/lib/request-treatment";
 import { text, type FormResult } from "@/lib/forms";
 import { finishSave } from "@/lib/form-navigation";
 import { planHistoryImport, readHistoryImport, type HistoryImportResult } from "@/lib/history-import";
@@ -539,6 +540,29 @@ export async function decideRequest(companyId: string, id: string, decision: "ap
     });
 }
 
+/**
+ * Tratamento administrativo: cancela em lote as solicitações abertas de um grupo (colaboradores inativos ou sem contrato).
+ * A confirmação vale só para a lista exibida; se algo mudou, nada é cancelado. O histórico é preservado e cada pedido gera auditoria.
+ */
+export async function cancelRequestsInBatch(companyId: string, group: string, token: string, expected: number, _: FormResult) {
+  if (!isTreatmentGroup(group)) return invalid("Grupo de tratamento inválido.");
+  let cancelled = 0;
+  const result = await mutate(companyId, canAdminister, async (tx, scope, actorId) => {
+    const rows = await tx.equipmentRequest.findMany({ where: { AND: [requestWhere(scope), treatmentWhere(group)] }, select: { id: true, status: true, employeeId: true } });
+    if (rows.length !== expected || treatmentToken(rows) !== token) return invalid("A lista mudou. Revise a quantidade e confirme novamente.");
+    const { reason } = treatmentGroups[group];
+    for (const row of rows) {
+      const updated = await tx.equipmentRequest.updateMany({ where: { companyId, id: row.id, status: row.status }, data: { status: "CANCELLED", decisionNote: reason } });
+      if (updated.count !== 1) return invalid("A lista mudou. Revise a quantidade e confirme novamente.");
+      await tx.equipmentEvent.create({ data: { companyId, subjectId: row.id, actorId, kind: "CANCELLED", note: JSON.stringify({
+        reason, batch: true, group, automatic: false, employeeId: row.employeeId, previousStatus: row.status }) } });
+    }
+    cancelled = rows.length;
+  });
+  if (!result.success) return result;
+  redirect(`/${companyId}/solicitacoes?tratamento=${group}&cancelados=${cancelled}`);
+}
+
 async function readAttachment(data: FormData, fieldName: "proof" | "replacementPhoto") {
   const proof = fieldName === "proof";
   const error = proof ? "Selecione um comprovante PDF, PNG ou JPEG de até 3 MB." :
@@ -640,7 +664,8 @@ export async function registerDelivery(companyId: string, id: string, requestId:
         if (!request.itemReturn) {
           if (quantity > remainingItemQuantity(source)) return invalid("O pedido ultrapassa a quantidade disponível para devolução.");
           // Mesma regra da devolução independente: apto volta ao lote de origem identificado e disponível; o padrão é descarte.
-          const condition = text(data, "returnCondition") === "apto" ? "apto" : "descarte";
+          const condition = text(data, "returnCondition");
+          if (condition !== "apto" && condition !== "descarte") return invalid("Informe a condição avaliada do item antigo: descarte ou apto para reutilização.");
           let origin: { companyId: string; warehouseId: string; lotId: string } | null = null;
           if (condition === "apto") {
             if (source.retirement) return invalid("O item antigo foi retirado de uso. Registre a devolução para descarte.");
@@ -1019,7 +1044,8 @@ export async function registerIndependentReturn(companyId: string, deliveryId: s
     const remaining = remainingItemQuantity(delivery);
     if (remaining !== expected) return invalid("O registro mudou. Atualize a página e confira a quantidade disponível.");
     const quantity = count(data, "quantity", Math.max(remaining, 1));
-    if (!remaining || quantity > remaining) return invalid(`A devolução deve ter de 1 a ${remaining} un.`);
+    if (!remaining) return invalid(delivery.retirement ? "As unidades retiradas de uso desta entrega já foram devolvidas." : "Não há unidades em uso nesta entrega.");
+    if (quantity > remaining) return invalid(`A devolução deve ter de 1 a ${remaining} un.`);
     const returnedAt = parseDay(text(data, "returnedAt"));
     if (returnedAt > todayInBrazil() || returnedAt < delivery.deliveredAt) return invalid("A data da devolução deve ficar entre a entrega e hoje.");
     const condition = text(data, "condition");

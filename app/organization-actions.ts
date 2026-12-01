@@ -104,16 +104,14 @@ async function cancelOpenRequests(tx: Prisma.TransactionClient, companyId: strin
 
 /**
  * Cancela as solicitações abertas dos contratos cujo vínculo com o colaborador foi encerrado.
- * Pedidos antigos sem contrato pertencem ao contrato principal anterior.
+ * Pedidos antigos sem contrato não são atribuídos a nenhum contrato: ficam para tratamento administrativo em Solicitações.
  */
 async function cancelRequestsOfRemovedContracts(tx: Prisma.TransactionClient, companyId: string, actor: string, employeeId: string,
-  before: Set<string>, after: Set<string>, previousPrimary: string | null) {
+  before: Set<string>, after: Set<string>) {
   const removed = [...before].filter((contract) => !after.has(contract));
   if (!removed.length) return 0;
   const added = [...after].filter((contract) => !before.has(contract));
-  return cancelOpenRequests(tx, companyId, actor, employeeId, { OR: [{ contractId: { in: removed } },
-    ...(previousPrimary && removed.includes(previousPrimary) ? [{ contractId: null }] : [])] },
-  contractChangeCancellation, { toContractIds: added });
+  return cancelOpenRequests(tx, companyId, actor, employeeId, { contractId: { in: removed } }, contractChangeCancellation, { toContractIds: added });
 }
 
 /** Desligamento: todas as solicitações abertas do colaborador são canceladas. */
@@ -191,7 +189,7 @@ export async function saveEmployee(companyId: string, id: string | null, _: Form
       }
     }
     if (previous?.active && !values.active) cancelledRequests = await cancelRequestsOfDeactivation(tx, companyId, actor, person.id);
-    else if (previous) cancelledRequests = await cancelRequestsOfRemovedContracts(tx, companyId, actor, person.id, contractsBefore, contractsAfter, previous.contractId);
+    else if (previous) cancelledRequests = await cancelRequestsOfRemovedContracts(tx, companyId, actor, person.id, contractsBefore, contractsAfter);
   }, id ? canAdminister : canAddEmployees);
   if (result.success && cancelledRequests) {
     const what = cancelledRequests === 1 ? "1 solicitação anterior foi cancelada." : `${cancelledRequests} solicitações anteriores foram canceladas.`;

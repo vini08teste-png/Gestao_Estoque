@@ -18,7 +18,7 @@ export function DeliveryFields({ companyId, people, warehouses, stocks, items, t
   items: Item[];
   today: string;
   request?: { name: string; equipment: string; quantity: number; unitId: string; minDate: string;
-    itemReturn?: { equipment: string; earliest: string; recordedDate?: string; exception?: string } };
+    itemReturn?: { equipment: string; earliest: string; recordedDate?: string; exception?: string; reusable?: boolean } };
   paper: boolean;
   employeeId: string;
   requireLinkedContract: boolean;
@@ -107,10 +107,13 @@ export function DeliveryFields({ companyId, people, warehouses, stocks, items, t
             <input name="returnedAt" type="date" min={request.itemReturn.earliest} max={deliveryDate || today} required />
             <small>Preencha após receber o item antigo.</small>
           </label>}
-          {!withoutReturn && <div className="inline-item-fields" role="radiogroup" aria-label="Condição do item antigo">
-            <label className="check"><input type="radio" name="returnCondition" value="descarte" defaultChecked /> Descarte</label>
-            <label className="check"><input type="radio" name="returnCondition" value="apto" /> Apto para reutilização (volta ao lote de origem)</label>
-          </div>}
+          {!withoutReturn && <fieldset className="inline-item-fields">
+            <legend>Condição avaliada do item antigo</legend>
+            <label className="check"><input type="radio" name="returnCondition" value="descarte" required /> Descarte</label>
+            <label className="check"><input type="radio" name="returnCondition" value="apto" required disabled={!request.itemReturn.reusable} />
+              Apto para reutilização (avaliado e autorizado; volta ao lote de origem)</label>
+            {!request.itemReturn.reusable && <small>O retorno ao estoque não está disponível: o lote original não foi identificado, está vencido ou bloqueado, o item foi retirado de uso ou o contrato está encerrado.</small>}
+          </fieldset>}
         </>}
     </fieldset>}
     <DeliveryProofField />

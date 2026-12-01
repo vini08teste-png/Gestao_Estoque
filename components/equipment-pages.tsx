@@ -3,7 +3,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import type { ReactNode } from "react";
 import {
-  addStock, confirmReceipt, decideRequest, editDelivery, identifyItem, openRequest, registerDelivery, requestReplacement, retireDelivery,
+  addStock, cancelRequestsInBatch, confirmReceipt, decideRequest, editDelivery, identifyItem, openRequest, registerDelivery, requestReplacement, retireDelivery,
   closeUnconfirmedReceipt, removeExpectedItem, resetStockMinimum, saveEquipment, saveExpectedItem, saveRule, saveStockMinimum, saveWarehouse, transferEquipmentRequest, voidDelivery,
 } from "@/app/equipment-actions";
 import { ActionForm } from "@/components/action-form";
@@ -30,6 +30,8 @@ import { administrativelyClosedReceipt, brazilDay, conferenceEligible, formatDay
 import { contractNumberLabel, deliveryHistoryTitle, inventoryTitle, isCompany, itemCatalogTitle, operationRequestTab, personalEquipmentTitle, personalRequestsTitle, stockContractLabel } from "@/lib/organization";
 import { historicalReceiptLabel, receiptConsent, receiptHash, receiptPreview, receiptSignaturePath, receiptTerm, receiptTitle } from "@/lib/receipt-signature";
 import { openRequestStatuses, reportFilters, type Query } from "@/lib/reporting";
+import { deliveryOriginLot } from "@/lib/delivery-returns";
+import { isTreatmentGroup, treatmentGroups, treatmentToken, treatmentWhere, type TreatmentGroup } from "@/lib/request-treatment";
 import { availableLotWhere, contractBalanceKey, defaultStockMinimum, requestStockAvailability, stockAlerts, stockBalances } from "@/lib/stock-availability";
 import { personalEquipmentSummary } from "@/lib/personal-equipment-summary";
 import type { Prisma } from "@/generated/prisma/client";
@@ -336,7 +338,7 @@ async function StockMinimums({ scope }: { scope: AccessScope }) {
       orderBy: [{ unit: { name: "asc" } }, { equipment: { name: "asc" } }] }),
   ]);
   return <>
-    <Heading title="Estoque mínimo" description={`O alerta aparece quando o saldo atinge o mínimo. O padrão é de ${defaultStockMinimum} unidades por item e unidade.`}
+    <Heading title="Estoque mínimo" description={`O alerta de estoque baixo aparece quando o saldo fica abaixo do mínimo; saldo zero sempre gera alerta. Sem configuração, vale o padrão de ${defaultStockMinimum} unidades. Zero desativa só o alerta de estoque baixo.`}
       action={<Link className="button" href={`/${companyId}/estoque`}>Voltar ao estoque</Link>} />
     <Editor title="Definir mínimo">
       <ActionForm action={saveStockMinimum.bind(null, companyId)} continueLabel="Salvar e continuar">
@@ -432,8 +434,9 @@ function RequestProgress({ status, available, delivered, receipt }: {
   </ol>;
 }
 
-export async function Requests({ scope, edit, status, sent, queue = "", personal = false, contract = "", unit = "" }: {
+export async function Requests({ scope, edit, status, sent, queue = "", personal = false, contract = "", unit = "", treatment = "", cancelled = 0 }: {
   scope: AccessScope; edit: string; status: string; sent: boolean; queue?: string; personal?: boolean; contract?: string; unit?: string;
+  treatment?: string; cancelled?: number;
 }) {
   const { companyId } = scope;
   const own = personal || scope.role === "EMPLOYEE";
@@ -462,12 +465,19 @@ export async function Requests({ scope, edit, status, sent, queue = "", personal
       </ActionForm> : <p className="empty">Peça à administração para vincular um contrato ativo ao seu cadastro.</p>}</Editor>
     </>;
   }
+  // Tratamento administrativo de pedidos abertos de inativos e de pedidos antigos sem contrato.
+  const treats = !own && canAdminister(scope);
+  const group = treats && isTreatmentGroup(treatment) ? treatment : null;
+  const treatmentCounts = treats ? Object.fromEntries(await Promise.all((Object.keys(treatmentGroups) as TreatmentGroup[]).map(async (key) =>
+    [key, await db.equipmentRequest.count({ where: { AND: [requestWhere(scope), treatmentWhere(key)] } })] as const))) as Record<TreatmentGroup, number> : null;
+  const batch = group ? await db.equipmentRequest.findMany({ where: { AND: [requestWhere(scope), treatmentWhere(group)] }, select: { id: true, status: true } }) : [];
   const list = await db.equipmentRequest.findMany({
     where: { ...(own ? { companyId, employeeId: ownEmployeeId(scope) } : requestWhere(scope)),
       ...(status === "aberto" ? { status: { in: [...openRequestStatuses()] } } :
         Object.hasOwn(requestLabels, status) ? { status: status as RequestStatus } : {}),
       ...(!own && contract && { AND: [{ OR: [{ contractId: contract }, { contractId: null, unit: { warehouses: { some: { id: contract } } } }] }] }),
-      ...(!own && unit && { unitId: unit }) },
+      ...(!own && unit && { unitId: unit }),
+      ...(group && { AND: [treatmentWhere(group)] }) },
     include: { equipment: true, employee: { include: { contractLinks: { select: { warehouseId: true } } } }, unit: true, contract: true, photo: { select: { requestId: true } },
       itemReturn: { select: { returnedAt: true, quantity: true, condition: true } },
       delivery: { select: { id: true, deliveredAt: true, quantity: true, returnedQuantity: true, replacedWithoutReturn: true,
@@ -500,6 +510,7 @@ export async function Requests({ scope, edit, status, sent, queue = "", personal
     if (status) params.set("status", status);
     if (category) params.set("fila", category);
     if (contract && !own) params.set("contrato", contract);
+    if (group) params.set("tratamento", group);
     return params.size ? `${root}?${params}` : root;
   };
   return <>
@@ -515,9 +526,28 @@ export async function Requests({ scope, edit, status, sent, queue = "", personal
         </Link>)}
     </nav>}
     {own && sent && <p className="feedback success operation-feedback" role="status">Solicitação enviada.</p>}
+    {treatmentCounts && (group || treatmentCounts.inativos > 0 || treatmentCounts["sem-contrato"] > 0) &&
+      <section className="panel request-treatment" aria-labelledby="request-treatment-title">
+        <h2 id="request-treatment-title">Tratamento administrativo</h2>
+        <ul>{(Object.entries(treatmentGroups) as [TreatmentGroup, (typeof treatmentGroups)[TreatmentGroup]][]).map(([key, info]) => <li key={key}>
+          <Link className="text-action" href={`${root}?tratamento=${key}`} aria-current={group === key ? "page" : undefined}>
+            {info.label}: {treatmentCounts[key]} {treatmentCounts[key] === 1 ? "solicitação aberta" : "solicitações abertas"}</Link>
+          <small>{info.description}</small>
+        </li>)}</ul>
+        {group && cancelled > 0 && <p className="feedback success" role="status">
+          {cancelled === 1 ? "1 solicitação cancelada." : `${cancelled} solicitações canceladas.`} O histórico foi preservado.</p>}
+        {group && batch.length > 0 && <ActionForm destructive
+          action={cancelRequestsInBatch.bind(null, companyId, group, treatmentToken(batch), batch.length)}
+          label={batch.length === 1 ? "Cancelar 1 solicitação" : `Cancelar ${batch.length} solicitações`}>
+          <p>Serão canceladas <strong>{batch.length}</strong> {batch.length === 1 ? "solicitação aberta" : "solicitações abertas"} do grupo
+            “{treatmentGroups[group].label}”, com o motivo “{treatmentGroups[group].reason}”. Os registros e o histórico são preservados.</p>
+        </ActionForm>}
+        {group && <Link className="button" href={root}>Sair do tratamento</Link>}
+      </section>}
     <form action={root} className="filters">
       {selectedQueue && <input type="hidden" name="fila" value={selectedQueue} />}
       {contract && !own && <input type="hidden" name="contrato" value={contract} />}
+      {group && <input type="hidden" name="tratamento" value={group} />}
       <label className="field">Situação<select name="status" defaultValue={status === "aberto" || Object.hasOwn(requestLabels, status) ? status : ""}>
         <option value="">Todas</option><option value="aberto">Em aberto</option>
         {Object.entries(requestLabels).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
@@ -676,8 +706,13 @@ export async function Deliveries({ scope, create, requestId, registered, paper =
       where: { ...requestWhere(scope), id: requestId },
       include: { employee: true, equipment: true, itemReturn: { select: { returnedAt: true } },
         delivery: { select: { id: true, voidedAt: true } },
-        replacementFor: { select: { deliveredAt: true, equipment: { select: { name: true } } } } },
+        replacementFor: { select: { id: true, warehouseId: true, deliveredAt: true, retirement: { select: { deliveryId: true } }, equipment: { select: { name: true } } } } },
     }) : null;
+    // Retorno ao estoque na troca: só com lote de origem identificado e elegível, em contrato ativo, de item não retirado de uso.
+    const source = request?.replacementFor;
+    const sourceLot = source && !source.retirement ? await deliveryOriginLot(db, companyId, source.warehouseId, source.id) : null;
+    const reusableSource = Boolean(sourceLot && source?.warehouseId && await db.stock.count({ where: { companyId, warehouseId: source.warehouseId, lotId: sourceLot,
+      warehouse: { active: true }, lot: availableLotWhere(todayInBrazil()) } }));
     if (request?.status === "COMPLETED" && request.delivery && !request.delivery.voidedAt) return <>
       <Heading title="Pedido atendido" action={<Link className="button" href={`/${companyId}/solicitacoes`}>Voltar às solicitações</Link>} />
       <section className="panel editor">
@@ -735,7 +770,7 @@ export async function Deliveries({ scope, create, requestId, registered, paper =
             itemReturn: request.replacementFor ? {
               equipment: request.replacementFor.equipment.name, earliest: inputDay(request.replacementFor.deliveredAt),
               recordedDate: request.itemReturn ? inputDay(request.itemReturn.returnedAt) : undefined,
-              exception: request.returnException ?? undefined,
+              exception: request.returnException ?? undefined, reusable: reusableSource,
             } : undefined,
           } : undefined} />
         </ActionForm>
