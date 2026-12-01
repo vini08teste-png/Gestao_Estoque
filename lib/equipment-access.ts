@@ -10,8 +10,8 @@ export const handlesStock = (scope: AccessScope) => canAdminister(scope) || scop
 export const hasPersonalEquipment = (scope: AccessScope) => scope.employee?.active === true;
 export const canSetStockMinimum = (scope: AccessScope) => canAdminister(scope) || scope.role === "MANAGER";
 export const canCloseReceipt = canSetStockMinimum;
-/** Mínimo por contrato: administrador na empresa, gestor nas unidades e R.O. nos contratos atribuídos. O operador consulta. */
-export const canSetContractMinimum = (scope: AccessScope) => canSetStockMinimum(scope) || (scope.role === "SUPERVISOR" && handlesStock(scope));
+/** Mínimo por contrato: definido pelo gestor nas suas unidades (e pelo administrador). R.O. e operador consultam. */
+export const canSetContractMinimum = canSetStockMinimum;
 export const canCheckEquipment = (scope: AccessScope) => canCloseReceipt(scope) || (scope.role === "SUPERVISOR" && handlesStock(scope));
 
 export function ownEmployeeId(scope: AccessScope) {

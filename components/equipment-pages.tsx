@@ -470,7 +470,7 @@ export async function Requests({ scope, edit, status, sent, queue = "", personal
   const group = treats && isTreatmentGroup(treatment) ? treatment : null;
   const treatmentCounts = treats ? Object.fromEntries(await Promise.all((Object.keys(treatmentGroups) as TreatmentGroup[]).map(async (key) =>
     [key, await db.equipmentRequest.count({ where: { AND: [requestWhere(scope), treatmentWhere(key)] } })] as const))) as Record<TreatmentGroup, number> : null;
-  const batch = group ? await db.equipmentRequest.findMany({ where: { AND: [requestWhere(scope), treatmentWhere(group)] }, select: { id: true, status: true } }) : [];
+  const batch = group && treatmentGroups[group].batch ? await db.equipmentRequest.findMany({ where: { AND: [requestWhere(scope), treatmentWhere(group)] }, select: { id: true, status: true } }) : [];
   const list = await db.equipmentRequest.findMany({
     where: { ...(own ? { companyId, employeeId: ownEmployeeId(scope) } : requestWhere(scope)),
       ...(status === "aberto" ? { status: { in: [...openRequestStatuses()] } } :
@@ -536,7 +536,7 @@ export async function Requests({ scope, edit, status, sent, queue = "", personal
         </li>)}</ul>
         {group && cancelled > 0 && <p className="feedback success" role="status">
           {cancelled === 1 ? "1 solicitação cancelada." : `${cancelled} solicitações canceladas.`} O histórico foi preservado.</p>}
-        {group && batch.length > 0 && <ActionForm destructive
+        {group && treatmentGroups[group].batch && batch.length > 0 && <ActionForm destructive
           action={cancelRequestsInBatch.bind(null, companyId, group, treatmentToken(batch), batch.length)}
           label={batch.length === 1 ? "Cancelar 1 solicitação" : `Cancelar ${batch.length} solicitações`}>
           <p>Serão canceladas <strong>{batch.length}</strong> {batch.length === 1 ? "solicitação aberta" : "solicitações abertas"} do grupo
@@ -669,8 +669,8 @@ async function DeliveryCorrection({ scope, id, remove }: { scope: AccessScope; i
             }))} />
             <Choose label="Item" name="equipment" selected={row.equipmentId} values={items} />
           </>}
-          {!row.warehouseId && <label className="field">{contractNumberLabel} (opcional)
-            <input name="contractNumber" maxLength={120} defaultValue={row.contractNumber ?? ""} />
+          {!row.warehouseId && <label className="field">{contractNumberLabel}{!row.historicalContractId && " (registro antigo sem contrato)"}
+            <input name="contractNumber" maxLength={120} defaultValue={row.contractNumber ?? ""} required={Boolean(row.historicalContractId)} />
           </label>}
           <label className="field">Data da entrega<input type="date" name="deliveredAt" defaultValue={inputDay(row.deliveredAt)}
             max={inputDay(todayInBrazil())} min={row.request ? inputDay(brazilDay(row.request.openedAt)) : undefined} required /></label>

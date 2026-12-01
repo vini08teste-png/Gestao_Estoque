@@ -11,8 +11,8 @@ import { canCloseContract, canTransferStock, contractPending, operatingContracts
 import { db } from "@/lib/db";
 import { contractStockWhere, unitsWhere } from "@/lib/directory";
 import { formatDay, todayInBrazil } from "@/lib/equipment";
-import { canSetContractMinimum, canSetStockMinimum } from "@/lib/equipment-access";
-import { availableLotWhere, defaultStockMinimum, effectiveMinimum, minimumSourceLabels, stockSituation } from "@/lib/stock-availability";
+import { canSetContractMinimum } from "@/lib/equipment-access";
+import { availableLotWhere, effectiveMinimum, minimumSourceLabels, stockSituation } from "@/lib/stock-availability";
 import { stockContractLabel } from "@/lib/organization";
 
 export async function StockOperation({ scope, operation, warehouseId, lotId, viewerId, equipmentId }: {
@@ -68,11 +68,10 @@ export async function StockOperation({ scope, operation, warehouseId, lotId, vie
         action={saveContractStockMinimum.bind(null, companyId, contract.id, item.id)} label="Salvar mínimo">
         <label className="check"><input type="checkbox" name="inherit" defaultChecked={!contractSetting} /> Utilizar mínimo geral do item</label>
         <label className="field">Mínimo específico do contrato
-          <input type="number" name="quantity" min={canSetStockMinimum(scope) ? 0 : unitSetting?.quantity ?? defaultStockMinimum} max={1_000_000} inputMode="numeric" defaultValue={contractSetting?.quantity} />
-          <small>{canSetStockMinimum(scope) ? "Usado quando a opção acima estiver desmarcada. Zero desativa o alerta de saldo baixo, mas mantém o de estoque zerado." :
-            `Usado quando a opção acima estiver desmarcada. O R.O. pode aumentar o limite, sem ficar abaixo do mínimo geral (${unitSetting?.quantity ?? defaultStockMinimum} un.).`}</small>
+          <input type="number" name="quantity" min={0} max={1_000_000} inputMode="numeric" defaultValue={contractSetting?.quantity} />
+          <small>Usado quando a opção acima estiver desmarcada. Zero desativa o alerta de saldo baixo, mas mantém o de estoque zerado.</small>
         </label>
-      </ActionForm> : <p className="empty">Consulta somente. A configuração é feita pelo administrador, gestor ou R.O. do contrato.</p>}
+      </ActionForm> : <p className="empty">Consulta somente. O mínimo é definido pelo gestor.</p>}
     </ContractClosureDialog>;
   }
   if (operation === "reativar") {

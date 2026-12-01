@@ -7,11 +7,13 @@ export const treatmentGroups = {
     label: "Colaboradores inativos",
     description: "Solicitações abertas de colaboradores desativados antes do cancelamento automático no desligamento.",
     reason: "Cancelado administrativamente: colaborador inativo.",
+    batch: true,
   },
   "sem-contrato": {
     label: "Sem contrato",
-    description: "Solicitações antigas sem contrato. A origem não é presumida: encaminhe cada uma a um contrato do colaborador ou cancele.",
-    reason: "Cancelado administrativamente: solicitação antiga sem contrato.",
+    description: "Solicitações anteriores à obrigatoriedade de contrato. Continuam válidas e podem ser atendidas; se preferir, encaminhe cada uma a um contrato do colaborador.",
+    reason: "",
+    batch: false,
   },
 } as const;
 export type TreatmentGroup = keyof typeof treatmentGroups;

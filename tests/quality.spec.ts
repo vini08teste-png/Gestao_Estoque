@@ -18,6 +18,13 @@ test.beforeEach(async () => {
 });
 test.afterAll(async () => { await db.$disconnect(); });
 
+/** Contrato encerrado do escopo de teste, usado nas fichas de papel (todo EPI registrado pertence a um contrato). */
+async function historicalContract(label: string) {
+  const contractNumber = `${label}-${scenario.tag}`;
+  return await db.warehouse.findFirst({ where: { companyId: "tsa", contractNumber } }) ??
+    db.warehouse.create({ data: { companyId: "tsa", unitId: scenario.unit.id, name: `Histórico ${contractNumber}`, contractNumber, active: false } });
+}
+
 async function signIn(page: Page, account: { email: string; password: string }) {
   await page.goto("/login");
   await page.getByLabel("E-mail").fill(account.email);
@@ -51,10 +58,11 @@ test("contrato sem saldo aparece e a entrega anterior preserva o saldo", async (
   await expect(page).toHaveURL(/\/estoque\?entrada=1$/);
   await expect(page.getByText("Entrada registrada.")).toBeVisible();
 
+  const { contractNumber: historicalNumber } = await historicalContract("CTR-HIST");
   await page.goto(`/tsa/entregas?edit=ficha&colaborador=${scenario.worker.id}`);
   await expect(page.getByLabel("Colaborador")).toHaveValue(scenario.worker.id);
   await expect(page.getByRole("combobox", { name: "Número do contrato" })).toHaveCount(0);
-  await page.getByRole("textbox", { name: /Número do contrato/ }).fill("CTR-HIST-001");
+  await page.getByRole("textbox", { name: /Número do contrato/ }).fill(historicalNumber!);
   await page.getByLabel("Item", { exact: true }).selectOption(scenario.uniform.item.id);
   await page.getByLabel("Quantidade").fill("4");
   await page.getByLabel("Data da entrega").fill("2025-10-07");
@@ -66,13 +74,13 @@ test("contrato sem saldo aparece e a entrega anterior preserva o saldo", async (
     where: { companyId, employeeId: scenario.worker.id, warehouseId: null }, include: { movements: true, receipt: true },
   });
   expect(recorded).toMatchObject({
-    lotId: null, quantity: 4, contractNumber: "CTR-HIST-001", movements: [],
+    lotId: null, quantity: 4, contractNumber: historicalNumber, movements: [],
     receipt: { historical: true, actorId: scenario.manager.id, verificationCode: null },
   });
   await page.goto("/tsa/entregas?recebimento=confirmado");
-  await expect(page.getByRole("row").filter({ hasText: "CTR-HIST-001" })).toContainText("Aceito automaticamente");
+  await expect(page.getByRole("row").filter({ hasText: historicalNumber! })).toContainText("Aceito automaticamente");
   const csv = await (await page.request.get("/exportar/tsa")).text();
-  expect(csv).toContain('"CTR-HIST-001"');
+  expect(csv).toContain(`"${historicalNumber}"`);
   expect(csv).toContain('"Aceito automaticamente"');
   const balance = await db.stock.findFirstOrThrow({ where: { companyId, warehouseId: warehouse.id } });
   expect(balance.quantity).toBe(2);
@@ -843,7 +851,9 @@ test("cadastra o item sem sair da entrega anterior ou da entrada de estoque", as
   const companyId = "tsa";
   await signIn(page, scenario.manager);
   await page.setViewportSize({ width: 360, height: 800 });
+  const previous = await historicalContract("CTR-ANT");
   await page.goto(`/tsa/entregas?edit=ficha&colaborador=${scenario.worker.id}`);
+  await page.getByRole("textbox", { name: /Número do contrato/ }).fill(previous.contractNumber!);
   await page.getByLabel("Data da entrega").fill("2025-10-07");
   await page.getByLabel("Quantidade").fill("2");
   await page.getByRole("button", { name: "Cadastrar novo item" }).click();
@@ -1064,7 +1074,9 @@ test("captura, revisa e salva uma foto como comprovante de entrega", async ({ pa
     };
   });
   await signIn(page, scenario.operator);
+  const photoContract = await historicalContract("CTR-FOTO");
   await page.goto(`/tsa/entregas?edit=ficha&colaborador=${scenario.worker.id}`);
+  await page.getByRole("textbox", { name: /Número do contrato/ }).fill(photoContract.contractNumber!);
   await page.getByRole("combobox", { name: "Item", exact: true }).selectOption(scenario.uniform.item.id);
   await page.getByLabel("Data da entrega").fill("2025-07-15");
   await page.getByText("Comprovante (opcional)", { exact: true }).click();

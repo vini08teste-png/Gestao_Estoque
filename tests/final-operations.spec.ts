@@ -344,6 +344,7 @@ test("R.O. registra a própria entrega e confirma o recebimento em outra operaç
     await page.goto("/tsa/entregas?edit=ficha");
     await page.getByLabel("Colaborador").selectOption(ro.employeeId!);
     await page.locator('select[name="equipment"]').selectOption(s.uniform.item.id);
+    await page.getByRole("textbox", { name: /Número do contrato/ }).fill(s.warehouse.contractNumber!);
     await page.getByLabel("Data da entrega").fill(new Date().toISOString().slice(0, 10));
     await page.getByRole("button", { name: "Salvar e continuar" }).click();
     await expect(page.locator("form").getByRole("alert")).toContainText("deve ser feito por outro responsável");
@@ -430,18 +431,21 @@ test("estoque mínimo por contrato herda o mínimo geral e gera um alerta por co
     expect(events.every((event) => event.actorId === s.manager.id)).toBe(true);
     await logout(page);
 
-    // Operador consulta; R.O. configura apenas os contratos atribuídos; outra empresa não acessa.
+    // Operador e R.O. consultam; outra empresa não acessa.
     await login(page, s.operator);
     await page.goto(minimumPath(b.id));
     await expect(dialog).toContainText("Consulta somente.");
     await logout(page);
+    // O mínimo é definido pelo gestor: o R.O. só consulta, inclusive no próprio contrato.
     await login(page, s.supervisor);
     expect((await page.request.get(minimumPath(b.id))).status()).toBe(404);
-    await setMinimum(s.warehouse.id, "15");
+    await page.goto(minimumPath(s.warehouse.id));
+    await expect(dialog).toContainText("Consulta somente. O mínimo é definido pelo gestor.");
+    await expect(dialog.getByRole("button", { name: "Salvar mínimo" })).toHaveCount(0);
     await logout(page);
     await login(page, lynxAdmin, "lynx");
     expect((await page.request.get(minimumPath(s.warehouse.id))).status()).toBe(404);
     expect((await db.contractStockMinimum.findUniqueOrThrow({ where: { companyId_warehouseId_equipmentId: {
-      companyId, warehouseId: s.warehouse.id, equipmentId: s.uniform.item.id } } })).quantity).toBe(15);
+      companyId, warehouseId: s.warehouse.id, equipmentId: s.uniform.item.id } } })).quantity).toBe(20);
   } finally { await db.$disconnect(); }
 });

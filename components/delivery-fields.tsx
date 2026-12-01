@@ -27,6 +27,8 @@ export function DeliveryFields({ companyId, people, warehouses, stocks, items, t
   const [selectedWarehouse, setWarehouse] = useState("");
   const [selectedItem, setItem] = useState("");
   const [originalDate, setOriginalDate] = useState("");
+  // Mantido entre registros de "Salvar e continuar", como a data, para lançar várias fichas do mesmo contrato.
+  const [paperContract, setPaperContract] = useState("");
   const [deliveryDate, setDeliveryDate] = useState(today);
   const [withoutReturn, setWithoutReturn] = useState(false);
   const personFieldId = useId();
@@ -75,7 +77,9 @@ export function DeliveryFields({ companyId, people, warehouses, stocks, items, t
       </select>
       {emptyWarehouse && <small id={warehouseFieldId + "-help"}>Registre uma entrada para disponibilizar itens neste contrato.</small>}
     </div>}
-    {paper && <label className="field">{contractNumberLabel} (opcional)<input name="contractNumber" maxLength={120} /></label>}
+    {paper && <label className="field">{contractNumberLabel}<input name="contractNumber" maxLength={120} required
+        value={paperContract} onChange={(event) => setPaperContract(event.target.value)} />
+      <small>Informe o número de um contrato cadastrado, mesmo que já esteja encerrado.</small></label>}
     {paper ? <EquipmentPicker companyId={companyId} items={items} /> : !request && <div className="field">
       <label htmlFor={itemFieldId}>Item</label>
       <select id={itemFieldId} name="equipment" value={itemId} onChange={(event) => setItem(event.target.value)}

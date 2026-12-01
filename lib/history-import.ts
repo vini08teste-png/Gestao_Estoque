@@ -69,7 +69,8 @@ export async function planHistoryImport(tx: Prisma.TransactionClient, companyId:
     tx.employee.findMany({ where: { companyId }, select: { id: true, name: true, registration: true, unitId: true, active: true } }),
     tx.equipment.findMany({ where: { companyId, active: true }, select: { id: true, name: true, certificate: true } }),
   ]);
-  if (!unit || (contractId && !contract)) return "Selecione uma unidade ativa e, se informado, um contrato dessa unidade.";
+  // A partir de 01/12/2026, todo EPI registrado pertence a um contrato.
+  if (!unit || !contract) return "Selecione uma unidade ativa e um contrato dessa unidade.";
   const dates = [...new Set(entries.map(({ date }) => date))].map((date) => new Date(date + "T00:00:00Z"));
   const registrations = new Set(entries.map(({ registration }) => registration));
   const existingDeliveries = await tx.delivery.findMany({

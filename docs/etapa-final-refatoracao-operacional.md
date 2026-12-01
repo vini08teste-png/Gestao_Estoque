@@ -23,8 +23,8 @@ Esta etapa conclui a [revisão complementar](revisao-complementar.md). Ela imple
 | M1 | Devoluções e substituições travam colaborador, item e quantidade na correção do Histórico. A exclusão já era bloqueada. |
 | M2 | O desligamento cancela todas as solicitações abertas do colaborador, com o motivo "Cancelado automaticamente pelo desligamento do colaborador.". Vale para o cadastro e para "Desativar colaborador". O formulário avisa antes. |
 | M3 | Ao trocar o contrato principal, o anterior é desmarcado por padrão. O administrador pode marcá-lo de novo. |
-| M4 | O R.O. só define mínimo igual ou maior que o mínimo geral. |
-| M5 (revisado) | Pedido antigo sem contrato **não é atribuído** a nenhum contrato. Veja [Tratamento administrativo](#tratamento-administrativo-em-solicitações). |
+| M4 | Decisão final: o mínimo é definido pelo gestor (e pelo administrador). R.O. e operador consultam. |
+| M5 (decisão final) | Registros antigos sem contrato são válidos e não são atribuídos a nenhum contrato. A partir de 01/12/2026, todo EPI novo pertence a um contrato. Veja [Contrato obrigatório](#contrato-obrigatório). |
 | R6 | Item retirado de uso pode ser devolvido fisicamente, sempre como indisponível. Veja [Devoluções e retiradas de uso](#devoluções-e-retiradas-de-uso). |
 | R7 | Na troca, a condição do item antigo é obrigatória: "Descarte" ou "Apto para reutilização". |
 | B1 | O Histórico tem o filtro "Somente registradas pelo próprio destinatário". |
@@ -36,7 +36,7 @@ Esta etapa conclui a [revisão complementar](revisao-complementar.md). Ela imple
 
 - **Mínimo efetivo.** É o mínimo do contrato. Sem ele, vale o mínimo geral do item na unidade. Sem nenhum dos dois, vale o padrão de 5 unidades.
 - **Padrão de 5 unidades.** Foi mantido para não apagar os alertas atuais das unidades sem configuração. Removê-lo faria sumir, sem aviso, todos os alertas de estoque baixo dessas unidades.
-- **Restrição do R.O.** O R.O. pode aumentar o mínimo do contrato, mas não defini-lo abaixo do mínimo geral, nem em zero. Assim, quem opera o contrato não silencia o próprio alerta. Reduzir é decisão do gestor ou do administrador. A regra é aplicada no servidor e no formulário.
+- **Quem define.** O mínimo geral e o mínimo do contrato são definidos pelo gestor, nas suas unidades, e pelo administrador. R.O. e operador apenas consultam. Assim, quem opera o contrato não altera o próprio alerta.
 - **Desativar o alerta de estoque baixo.** O gestor ou o administrador define o mínimo como **0**. O alerta de **estoque zerado** continua sempre ativo.
 - **Ausência de configuração × zero.** Sem configuração, o sistema herda o nível acima (geral e, depois, o padrão de 5). Zero é uma escolha explícita: "não alertar saldo baixo". Em Estoque, "Utilizar mínimo geral do item" remove o mínimo do contrato e volta a herdar. "Usar padrão" remove o mínimo geral da unidade.
 - **Situações.** Saldo 0 é "sem estoque". Saldo abaixo do mínimo é "estoque baixo". Saldo igual ou acima do mínimo é "normal".
@@ -57,7 +57,7 @@ O texto da tela "Estoque mínimo" dizia que o alerta aparecia quando o saldo "at
 O administrador vê o painel **Tratamento administrativo** em Solicitações quando há pedidos que precisam de tratamento. Ele tem dois grupos:
 
 - **Colaboradores inativos.** São pedidos abertos de colaboradores desativados antes do cancelamento automático. A migração **não** cancela esses registros.
-- **Sem contrato.** São pedidos antigos sem contrato. A origem não é presumida. Cada um pode ser encaminhado a um contrato do colaborador com "Encaminhar pedido" ou cancelado.
+- **Sem contrato.** São pedidos anteriores à obrigatoriedade de contrato. Continuam válidos e ficam só para consulta, sem cancelamento em lote. Podem ser atendidos ou encaminhados a um contrato do colaborador com "Encaminhar pedido".
 
 Como funciona:
 
@@ -72,6 +72,16 @@ Como funciona:
 - Na transferência, só são cancelados os pedidos com contrato igual ao vínculo encerrado. O pedido sem contrato é preservado.
 - No encerramento de contrato, o pedido sem contrato continua contando como pendência em todos os contratos da unidade até ser tratado. É a opção conservadora, porque a origem não é conhecida.
 - O desligamento cancela todos os pedidos abertos da pessoa, com ou sem contrato, porque a regra se refere à pessoa, não ao contrato.
+
+## Contrato obrigatório
+
+Decisão de 01/12/2026: a partir desta data, todo EPI registrado pertence a um contrato.
+
+- Solicitações e entregas com baixa no estoque já exigiam contrato.
+- A ficha de papel (entrega anterior) passou a exigir o número de um contrato cadastrado no escopo. O contrato pode estar encerrado. Em "Salvar e continuar", o número fica preenchido para o próximo registro.
+- A importação de histórico passou a exigir o contrato.
+- Na correção, um registro que tem contrato não pode perdê-lo. Um registro antigo sem contrato pode continuar assim.
+- Registros anteriores sem contrato (entregas e solicitações) continuam válidos. Nada é alterado ou cancelado na migração.
 
 ## Devoluções e retiradas de uso
 

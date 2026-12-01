@@ -21,10 +21,11 @@ import { finishSave } from "@/lib/form-navigation";
 import { planHistoryImport, readHistoryImport, type HistoryImportResult } from "@/lib/history-import";
 import { contractNumberLabel } from "@/lib/organization";
 import { receiptHash, receiptPreview, receiptTerm } from "@/lib/receipt-signature";
-import { availableLotWhere, defaultStockMinimum } from "@/lib/stock-availability";
+import { availableLotWhere } from "@/lib/stock-availability";
 
 class InputError extends Error {}
 const invalid = (message: string): never => { throw new InputError(message); };
+const contractRequired = "Informe o número de um contrato cadastrado no seu escopo. Todo EPI registrado deve pertencer a um contrato.";
 const transactionOptions = { isolationLevel: "Serializable" } as const;
 
 function field(data: FormData, key: string, label: string, max = 120, optional = false) {
@@ -313,12 +314,6 @@ export async function saveContractStockMinimum(companyId: string, warehouseId: s
     const raw = text(data, "quantity");
     const quantity = inherit ? null : Number(raw);
     if (!inherit && (!/^\d+$/.test(raw) || quantity! > 1_000_000)) return invalid("Informe um número inteiro de 0 a 1.000.000 ou utilize o mínimo geral do item.");
-    if (quantity !== null && !canSetStockMinimum(scope)) {
-      // O R.O. pode reforçar o limite do contrato, mas não reduzi-lo abaixo do mínimo geral (o que silenciaria o alerta).
-      const general = (await tx.stockMinimum.findUnique({ where: { companyId_unitId_equipmentId: { companyId, unitId: contract.unitId, equipmentId } },
-        select: { quantity: true } }))?.quantity ?? defaultStockMinimum;
-      if (quantity < general) return invalid(`O mínimo do contrato não pode ser menor que o mínimo geral do item (${general} un.). Para reduzir, procure o gestor.`);
-    }
     const key = { companyId, warehouseId, equipmentId };
     const before = (await tx.contractStockMinimum.findUnique({ where: { companyId_warehouseId_equipmentId: key }, select: { quantity: true } }))?.quantity ?? null;
     if (before === quantity) return;
@@ -545,7 +540,7 @@ export async function decideRequest(companyId: string, id: string, decision: "ap
  * A confirmação vale só para a lista exibida; se algo mudou, nada é cancelado. O histórico é preservado e cada pedido gera auditoria.
  */
 export async function cancelRequestsInBatch(companyId: string, group: string, token: string, expected: number, _: FormResult) {
-  if (!isTreatmentGroup(group)) return invalid("Grupo de tratamento inválido.");
+  if (!isTreatmentGroup(group) || !treatmentGroups[group].batch) return { error: "Este grupo não admite cancelamento em lote." };
   let cancelled = 0;
   const result = await mutate(companyId, canAdminister, async (tx, scope, actorId) => {
     const rows = await tx.equipmentRequest.findMany({ where: { AND: [requestWhere(scope), treatmentWhere(group)] }, select: { id: true, status: true, employeeId: true } });
@@ -713,6 +708,8 @@ export async function registerDelivery(companyId: string, id: string, requestId:
     }
     const contractNumber = paper ? field(data, "contractNumber", contractNumberLabel, 120, true) || null : null;
     const historicalId = await historicalContractId(tx, scope, contractNumber);
+    // A partir de 01/12/2026, todo EPI registrado pertence a um contrato; registros antigos sem contrato continuam válidos.
+    if (paper && !historicalId) return invalid(contractRequired);
     const stocks = warehouseId && warehouse ? await deliveryStock(tx, companyId, warehouseId, equipmentId, warehouse.unitId, today) : [];
     if (warehouseId && !stocks.length) {
       return invalid("O estoque selecionado não tem saldo disponível suficiente para este item.");
@@ -858,6 +855,10 @@ export async function editDelivery(companyId: string, id: string, _: FormResult,
     const contractNumber = !delivery.warehouseId && data.has("contractNumber") ?
       field(data, "contractNumber", contractNumberLabel, 120, true) || null : delivery.contractNumber;
     const historicalId = contractNumber !== delivery.contractNumber ? await historicalContractId(tx, scope, contractNumber) : delivery.historicalContractId;
+    // Registro antigo sem contrato pode continuar assim; quem já tem contrato não pode perdê-lo nem apontar para número inexistente.
+    if (!delivery.warehouseId && contractNumber !== delivery.contractNumber && (contractNumber || delivery.historicalContractId) && !historicalId) {
+      return invalid(contractRequired);
+    }
     if (employeeId !== delivery.employeeId && !await tx.employee.findFirst({
       where: { ...employeesWhere(scope), id: employeeId, active: true }, select: { id: true },
     })) return invalid("Selecione um colaborador ativo desta empresa.");

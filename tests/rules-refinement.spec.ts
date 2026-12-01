@@ -121,7 +121,7 @@ test("administrador consulta e cancela em lote pedidos abertos de colaboradores 
   } finally { await db.$disconnect(); }
 });
 
-test("mínimo geral sem contrato com o item gera um único alerta e o R.O. não reduz abaixo do geral", async ({ page }) => {
+test("mínimo geral sem contrato com o item gera um único alerta e só o gestor define o mínimo do contrato", async ({ page }) => {
   test.setTimeout(90_000);
   const db = testDb();
   try {
@@ -145,24 +145,22 @@ test("mínimo geral sem contrato com o item gera um único alerta e o R.O. não 
     await expect(single.getByRole("link")).toHaveAttribute("href", `/tsa/estoque?unidade=${s.unit.id}`);
     await logout(page);
 
-    await login(page, s.supervisor);
+    // O mínimo é definido pelo gestor: o R.O. só consulta.
     const dialog = page.getByRole("dialog", { name: "Estoque mínimo do contrato" });
-    const save = async (value: string) => {
-      await page.goto(`/tsa/estoque?acao=minimo&contrato=${s.warehouse.id}&item=${s.uniform.item.id}`);
-      await dialog.getByLabel("Utilizar mínimo geral do item").uncheck();
-      const input = dialog.getByLabel("Mínimo específico do contrato");
-      await input.evaluate((element: HTMLInputElement) => element.removeAttribute("min"));
-      await input.fill(value);
-      await dialog.getByRole("button", { name: "Salvar mínimo" }).click();
-    };
-    await save("0");
-    await expect(dialog.getByRole("alert")).toContainText("não pode ser menor que o mínimo geral do item (10 un.)");
-    await save("9");
-    await expect(dialog.getByRole("alert")).toContainText("não pode ser menor que o mínimo geral do item (10 un.)");
-    expect(await db.contractStockMinimum.count({ where: { companyId, warehouseId: s.warehouse.id } })).toBe(0);
-    await save("12");
+    const minimumPath = `/tsa/estoque?acao=minimo&contrato=${s.warehouse.id}&item=${s.uniform.item.id}`;
+    await login(page, s.supervisor);
+    await page.goto(minimumPath);
+    await expect(dialog).toContainText("Consulta somente. O mínimo é definido pelo gestor.");
+    await expect(dialog.getByRole("button", { name: "Salvar mínimo" })).toHaveCount(0);
+    await logout(page);
+    // O gestor pode definir qualquer valor, inclusive abaixo do mínimo geral.
+    await login(page, s.manager);
+    await page.goto(minimumPath);
+    await dialog.getByLabel("Utilizar mínimo geral do item").uncheck();
+    await dialog.getByLabel("Mínimo específico do contrato").fill("3");
+    await dialog.getByRole("button", { name: "Salvar mínimo" }).click();
     await expect(dialog.getByRole("status")).toHaveText("Alterações salvas.");
-    expect((await db.contractStockMinimum.findFirstOrThrow({ where: { companyId, warehouseId: s.warehouse.id } })).quantity).toBe(12);
+    expect((await db.contractStockMinimum.findFirstOrThrow({ where: { companyId, warehouseId: s.warehouse.id } })).quantity).toBe(3);
     expect(empty.id).toBeTruthy();
   } finally { await db.$disconnect(); }
 });
@@ -296,5 +294,50 @@ test("histórico filtra entregas do próprio destinatário e a visão geral leva
     await page.getByRole("link", { name: /Colaboradores ativos/ }).click();
     await expect(page.getByRole("row").filter({ hasText: s.worker.name })).toHaveCount(1);
     await expect(page.getByRole("row").filter({ hasText: s.outside.name })).toHaveCount(0);
+  } finally { await db.$disconnect(); }
+});
+
+test("todo EPI novo pertence a um contrato e os registros antigos sem contrato continuam válidos", async ({ page }) => {
+  test.setTimeout(90_000);
+  const db = testDb();
+  try {
+    const s = await seedScenario(db);
+    const admin = await createAdmin(db, companyId, s.tag);
+    const legacy = await db.delivery.create({ data: { companyId, id: randomUUID(), employeeId: s.worker.id, equipmentId: s.scarce.item.id,
+      actorId: s.operator.id, quantity: 1, trackedUsage: false, deliveredAt: plusDays(todayInBrazil(), -90),
+      receipt: { create: { actorId: s.operator.id, historical: true } } } });
+    const legacyRequest = await db.equipmentRequest.create({ data: { companyId, id: randomUUID(), employeeId: s.worker.id, unitId: s.unit.id,
+      equipmentId: s.uniform.item.id, quantity: 1, reason: "Pedido antigo válido", status: "WAITING_DELIVERY" } });
+    await login(page, s.operator);
+    await page.goto(`/tsa/entregas?edit=ficha&colaborador=${s.worker.id}`);
+    const contract = page.getByRole("textbox", { name: /Número do contrato/ });
+    await expect(contract).toHaveAttribute("required", "");
+    await page.getByRole("combobox", { name: "Item", exact: true }).selectOption(s.uniform.item.id);
+    await page.getByLabel("Data da entrega").fill("2025-03-10");
+    await contract.fill(`INEXISTENTE-${s.tag}`);
+    await page.getByRole("button", { name: "Salvar e continuar" }).click();
+    await expect(page.locator("form").getByRole("alert")).toContainText("Todo EPI registrado deve pertencer a um contrato.");
+    await contract.fill(s.warehouse.contractNumber!);
+    await page.getByRole("button", { name: "Salvar e continuar" }).click();
+    await expect(page.getByText("Entrega anterior registrada.")).toBeVisible();
+    await expect(contract).toHaveValue(s.warehouse.contractNumber!);
+    expect(await db.delivery.findFirstOrThrow({ where: { companyId, employeeId: s.worker.id, deliveredAt: new Date("2025-03-10") } }))
+      .toMatchObject({ historicalContractId: s.warehouse.id, warehouseId: null });
+    await logout(page);
+
+    // Registro antigo sem contrato pode ser corrigido sem receber contrato; o pedido antigo continua aberto e válido.
+    await login(page, admin);
+    await page.goto(`/tsa/entregas?edit=${legacy.id}`);
+    await expect(page.getByText("(registro antigo sem contrato)")).toBeVisible();
+    await page.getByLabel("Motivo da correção").fill("Ajuste de data.");
+    await page.getByLabel("Data da entrega").fill(inputDay(plusDays(todayInBrazil(), -80)));
+    await page.getByRole("button", { name: "Salvar", exact: true }).click();
+    await expect.poll(async () => (await db.delivery.findUniqueOrThrow({ where: { companyId_id: { companyId, id: legacy.id } } })).deliveredAt.getTime())
+      .toBe(plusDays(todayInBrazil(), -80).getTime());
+    await page.goto("/tsa/solicitacoes?tratamento=sem-contrato");
+    const panel = page.getByRole("region", { name: "Tratamento administrativo" });
+    await expect(panel).toContainText("Continuam válidas");
+    await expect(panel.getByRole("button", { name: /Cancelar/ })).toHaveCount(0);
+    expect((await db.equipmentRequest.findUniqueOrThrow({ where: { companyId_id: { companyId, id: legacyRequest.id } } })).status).toBe("WAITING_DELIVERY");
   } finally { await db.$disconnect(); }
 });
