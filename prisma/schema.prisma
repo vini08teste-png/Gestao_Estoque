@@ -67,6 +67,7 @@ model Employee {
   deliveries  Delivery[]
   requests    EquipmentRequest[]
   contractLinks EmployeeContract[]
+  unregisteredEquipment UnregisteredEquipment[]
 
   @@id([companyId, id])
   @@unique([companyId, registration])
@@ -88,6 +89,8 @@ model User {
   receipts    DeliveryReceipt[]
   retirements DeliveryRetirement[]
   deliveryReturns DeliveryReturn[]
+  unregisteredEquipment UnregisteredEquipment[]
+  independentReturns    IndependentReturn[]
   requestedTransfers StockTransfer[] @relation("RequestedTransfers")
   approvedTransfers StockTransfer[] @relation("ApprovedTransfers")
   executedTransfers StockTransfer[] @relation("ExecutedTransfers")
@@ -192,6 +195,8 @@ model Equipment {
   expectedFor ExpectedItem[]
   transfers StockTransfer[]
   stockMinimums StockMinimum[]
+  unregistered     UnregisteredEquipment[]
+  contractMinimums ContractStockMinimum[]
 
   @@id([companyId, id])
   @@index([companyId, name])
@@ -227,6 +232,7 @@ model Warehouse {
   historicalDeliveries Delivery[] @relation("HistoricalContract")
   outgoingTransfers StockTransfer[] @relation("TransferOrigin")
   incomingTransfers StockTransfer[] @relation("TransferDestination")
+  stockMinimums        ContractStockMinimum[]
 
   @@id([companyId, id])
   @@unique([companyId, unitId, id])
@@ -268,6 +274,8 @@ model Stock {
   lot         EquipmentLot @relation(fields: [companyId, lotId], references: [companyId, id], onDelete: Restrict)
   deliveries  Delivery[]
   movements   StockMovement[]
+  returns      IndependentReturn[]
+  tradeReturns DeliveryReturn[]
 
   @@id([companyId, warehouseId, lotId])
   @@index([companyId, lotId])
@@ -309,14 +317,21 @@ model StockMovement {
   occurredAt   DateTime @default(now())
   deliveryId   String?
   transferId   String?
+  returnId          String?
+  /// Crédito no estoque do item antigo devolvido em condição apta numa troca (DeliveryReturn.requestId).
+  tradeReturnId     String?
   adjustment   Boolean @default(false)
   stock        Stock @relation(fields: [companyId, warehouseId, lotId], references: [companyId, warehouseId, lotId], onDelete: Restrict)
   actor        User @relation(fields: [actorId], references: [id], onDelete: Restrict)
   delivery     Delivery? @relation(fields: [companyId, deliveryId], references: [companyId, id], onDelete: Restrict)
   transfer     StockTransfer? @relation(fields: [companyId, transferId], references: [companyId, id], onDelete: Restrict)
+  independentReturn IndependentReturn? @relation(fields: [companyId, returnId], references: [companyId, id], onDelete: Restrict)
+  tradeReturn       DeliveryReturn?    @relation(fields: [companyId, tradeReturnId], references: [companyId, requestId], onDelete: Restrict)
 
   @@index([companyId, deliveryId])
+  @@index([companyId, tradeReturnId])
   @@index([companyId, transferId])
+  @@index([companyId, returnId])
   @@index([companyId, warehouseId, lotId, occurredAt])
 }
 
@@ -379,7 +394,9 @@ model Delivery {
   trackedUsage Boolean @default(true)
   conferenceRevision Int @default(0)
   conferenceMissing Int @default(0)
+  /// Obsoleto: substituído por UnregisteredEquipment. Mantido no banco para publicação sem interrupção.
   conferenceUnregistered Boolean @default(false)
+  conferenceAt           DateTime?
   receiptClosureReason String?
   deliveredAt    DateTime @db.Date
   contractNumber String? @db.VarChar(120)
@@ -400,6 +417,7 @@ model Delivery {
   receipt        DeliveryReceipt?
   retirement     DeliveryRetirement?
   returns        DeliveryReturn[]
+  independentReturns     IndependentReturn[]
   replacementRequests EquipmentRequest[] @relation("ReplacementFor")
 
   @@id([companyId, id])
@@ -416,7 +434,13 @@ model DeliveryReturn {
   quantity Int
   returnedAt DateTime @db.Date
   recordedAt DateTime @default(now())
+  /// "descarte" (padrão) ou "apto": o item antigo volta ao lote de origem.
+  condition   String           @default("descarte")
+  warehouseId String?
+  lotId       String?
   request EquipmentRequest @relation(fields: [companyId, requestId], references: [companyId, id], onDelete: Restrict)
+  stock       Stock?           @relation(fields: [companyId, warehouseId, lotId], references: [companyId, warehouseId, lotId], onDelete: Restrict)
+  movements   StockMovement[]
   delivery Delivery @relation(fields: [companyId, deliveryId], references: [companyId, id], onDelete: Restrict)
   actor User @relation(fields: [actorId], references: [id], onDelete: Restrict)
 
@@ -486,4 +510,51 @@ model EquipmentEvent {
   actor      User @relation(fields: [actorId], references: [id], onDelete: Restrict)
 
   @@index([companyId, subjectId, occurredAt])
+}
+
+model UnregisteredEquipment {
+  companyId   String
+  employeeId  String
+  equipmentId String
+  quantity    Int
+  actorId     String
+  recordedAt  DateTime  @default(now())
+  employee    Employee  @relation(fields: [companyId, employeeId], references: [companyId, id], onDelete: Restrict, map: "UnregisteredEquipment_employee_fkey")
+  equipment   Equipment @relation(fields: [companyId, equipmentId], references: [companyId, id], onDelete: Restrict, map: "UnregisteredEquipment_equipment_fkey")
+  actor       User      @relation(fields: [actorId], references: [id], onDelete: Restrict)
+
+  @@id([companyId, employeeId, equipmentId])
+}
+
+/// Devolução registrada sem troca ou nova entrega. "apto" volta ao estoque disponível no lote de origem.
+model IndependentReturn {
+  companyId   String
+  id          String
+  deliveryId  String
+  actorId     String
+  quantity    Int
+  returnedAt  DateTime        @db.Date
+  recordedAt  DateTime        @default(now())
+  condition   String
+  warehouseId String?
+  lotId       String?
+  delivery    Delivery        @relation(fields: [companyId, deliveryId], references: [companyId, id], onDelete: Restrict, map: "IndependentReturn_delivery_fkey")
+  actor       User            @relation(fields: [actorId], references: [id], onDelete: Restrict)
+  stock       Stock?          @relation(fields: [companyId, warehouseId, lotId], references: [companyId, warehouseId, lotId], onDelete: Restrict, map: "IndependentReturn_stock_fkey")
+  movements   StockMovement[]
+
+  @@id([companyId, id])
+  @@index([companyId, deliveryId])
+}
+
+/// Estoque mínimo opcional de um item em um contrato. Sem registro, vale o mínimo da unidade.
+model ContractStockMinimum {
+  companyId   String
+  warehouseId String
+  equipmentId String
+  quantity    Int
+  warehouse   Warehouse @relation(fields: [companyId, warehouseId], references: [companyId, id], onDelete: Restrict, map: "ContractStockMinimum_warehouse_fkey")
+  equipment   Equipment @relation(fields: [companyId, equipmentId], references: [companyId, id], onDelete: Restrict, map: "ContractStockMinimum_equipment_fkey")
+
+  @@id([companyId, warehouseId, equipmentId])
 }

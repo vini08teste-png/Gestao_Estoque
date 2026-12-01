@@ -94,9 +94,9 @@ export function DeliveryFields({ companyId, people, warehouses, stocks, items, t
         min={request?.minDate} max={today} required /></label>
     </div>
     {request?.itemReturn && <fieldset className="inline-item-fields">
-      <legend>Devolução para descarte</legend>
+      <legend>Devolução do item antigo</legend>
       <p>{request.itemReturn.equipment} · {request.quantity} un.</p>
-      {request.itemReturn.recordedDate ? <p>Recebido para descarte em <time dateTime={request.itemReturn.recordedDate}>
+      {request.itemReturn.recordedDate ? <p>Recebido em <time dateTime={request.itemReturn.recordedDate}>
         {request.itemReturn.recordedDate.split("-").reverse().join("/")}</time>.</p> :
         request.itemReturn.exception ? <p>Troca sem devolução. {request.itemReturn.exception}</p> : <>
           <label className="check"><input type="checkbox" name="withoutReturn" checked={withoutReturn}
@@ -105,8 +105,12 @@ export function DeliveryFields({ companyId, people, warehouses, stocks, items, t
             <textarea name="returnException" maxLength={500} rows={2} required />
           </label> : <label className="field">Data da devolução
             <input name="returnedAt" type="date" min={request.itemReturn.earliest} max={deliveryDate || today} required />
-            <small>Preencha após receber o item antigo para descarte.</small>
+            <small>Preencha após receber o item antigo.</small>
           </label>}
+          {!withoutReturn && <div className="inline-item-fields" role="radiogroup" aria-label="Condição do item antigo">
+            <label className="check"><input type="radio" name="returnCondition" value="descarte" defaultChecked /> Descarte</label>
+            <label className="check"><input type="radio" name="returnCondition" value="apto" /> Apto para reutilização (volta ao lote de origem)</label>
+          </div>}
         </>}
     </fieldset>}
     <DeliveryProofField />

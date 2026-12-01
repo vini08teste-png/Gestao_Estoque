@@ -27,8 +27,27 @@ export function remainingItemQuantity(row: ItemQuantity) {
 
 export const tracksUsage = (row: { trackedUsage: boolean; conferenceRevision: number }) => row.trackedUsage || row.conferenceRevision > 0;
 
+/** Quantidade de uma entrega anterior que pode ser conferida: o registrado menos devoluções e trocas sem devolução. */
+export const conferenceEligible = (row: { quantity: number; returnedQuantity: number; replacedWithoutReturn?: number }) =>
+  Math.max(0, row.quantity - row.returnedQuantity - (row.replacedWithoutReturn ?? 0));
+
+/**
+ * Distribui a quantidade localizada entre as entregas de origem de um item.
+ * As unidades não localizadas são atribuídas primeiro às entregas mais antigas,
+ * e as localizadas permanecem nas mais recentes. A lista deve vir em ordem cronológica.
+ */
+export function allocateConference<T extends { eligible: number }>(rows: T[], located: number) {
+  let missing = Math.max(0, rows.reduce((sum, row) => sum + row.eligible, 0) - located);
+  return rows.map((row) => {
+    const taken = Math.min(row.eligible, missing);
+    missing -= taken;
+    return { row, missing: taken, located: row.eligible - taken };
+  });
+}
+
 export const receiptClosureReasons = { desligamento: "Desligamento", "sem-contato": "Impossibilidade de contato", outro: "Outro" };
 export const administrativelyClosedReceipt = "Encerrado administrativamente — recebimento não confirmado";
+export const unregisteredLimit = 1000;
 
 const dayFormat = new Intl.DateTimeFormat("pt-BR", { timeZone: "UTC" });
 export const formatDay = (date: Date) => dayFormat.format(date);

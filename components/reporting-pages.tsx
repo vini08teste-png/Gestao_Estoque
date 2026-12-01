@@ -5,7 +5,7 @@ import { saveAlertDays } from "@/app/organization-actions";
 import { ActionForm } from "@/components/action-form";
 import { Brand } from "@/components/brand";
 import { Icon } from "@/components/icon";
-import { PrintReportActions, ReportTypeSelect } from "@/components/report-controls";
+import { DashboardUnitSelect, PrintReportActions, ReportTypeSelect } from "@/components/report-controls";
 import { PageHeading } from "@/components/ui/page-heading";
 import { canAdminister, type AccessScope } from "@/lib/auth";
 import { db } from "@/lib/db";
@@ -14,7 +14,7 @@ import { conferenceQueue, handlesStock, hasPersonalEquipment, pendingReceiptWher
 import { administrativelyClosedReceipt, formatDay, inputDay, plusDays, remainingItemQuantity, requestLabels, todayInBrazil } from "@/lib/equipment";
 import { isCompany, personalEquipmentTitle, roles } from "@/lib/organization";
 import { historicalReceiptLabel } from "@/lib/receipt-signature";
-import { defaultStockMinimum, requestStockAvailability, stockAlerts, stockBalances, stockDemand } from "@/lib/stock-availability";
+import { defaultStockMinimum, minimumSourceLabels, requestStockAvailability, stockAlerts, stockBalances, stockDemand } from "@/lib/stock-availability";
 import { personalEquipmentSummary } from "@/lib/personal-equipment-summary";
 import {
   alertKind, alertLabels, canViewReports, deadlineStatus, listDeadlines, openRequestStatuses,
@@ -65,12 +65,14 @@ function StockPriority({ rows, href }: { rows: StockShortages; href: string }) {
   </section>;
 }
 
-export async function Dashboard({ scope }: { scope: AccessScope }) {
+export async function Dashboard({ scope, unitId = "" }: { scope: AccessScope; unitId?: string }) {
   const personal = scope.role === "EMPLOYEE";
   const base = `/${scope.companyId}`;
   const today = todayInBrazil();
-  const deliveryScope = unitDeliveryWhere(scope, "", personal);
-  const openRequests = { ...unitRequestWhere(scope, "", personal), status: { in: [...openRequestStatuses()] } };
+  const unitOptions = personal ? [] : await reportingUnits(scope);
+  const unit = unitOptions.some(({ id }) => id === unitId) ? unitId : "";
+  const deliveryScope = unitDeliveryWhere(scope, unit, personal);
+  const openRequests = { ...unitRequestWhere(scope, unit, personal), status: { in: [...openRequestStatuses()] } };
   const unconfirmed = await pendingReceiptWhere(deliveryScope);
   const deliveryFields = {
     id: true, quantity: true, returnedQuantity: true, replacedWithoutReturn: true, deliveredAt: true, warehouseId: true, receiptClosureReason: true, receipt: { select: { historical: true } },
@@ -78,13 +80,13 @@ export async function Dashboard({ scope }: { scope: AccessScope }) {
   } as const;
   const operationalQueue = scope.role === "SUPERVISOR" || scope.role === "WAREHOUSE";
   const [deadlines, shortages, demand, requests, receipts, deliveries, employees, latest, pendingRequests, pendingReceipts, summary, contracts, units, queue] = await Promise.all([
-    listDeadlines(scope),
-    personal ? [] : stockAlerts(scope),
-    personal ? [] : stockDemand(scope),
+    listDeadlines(scope, { unit }),
+    personal ? [] : stockAlerts(scope, unit),
+    personal ? [] : stockDemand(scope, unit),
     db.equipmentRequest.groupBy({ by: ["status"], where: openRequests, _count: true }),
     db.delivery.count({ where: unconfirmed }),
     personal ? 0 : db.delivery.count({ where: { AND: [deliveryScope, { deliveredAt: { gte: plusDays(today, -29), lte: today } }] } }),
-    scope.role !== "WAREHOUSE" && !personal ? db.employee.count({ where: { ...employeesWhere(scope), active: true } }) : 0,
+    scope.role !== "WAREHOUSE" && !personal ? db.employee.count({ where: { ...employeesWhere(scope), active: true, ...(unit && { unitId: unit }) } }) : 0,
     db.delivery.findMany({
       where: deliveryScope, select: deliveryFields, take: 4,
       orderBy: [{ deliveredAt: "desc" }, { createdAt: "desc" }, { id: "desc" }],
@@ -101,7 +103,7 @@ export async function Dashboard({ scope }: { scope: AccessScope }) {
       orderBy: [{ deliveredAt: "desc" }, { createdAt: "desc" }, { id: "desc" }],
     }),
     personal ? personalEquipmentSummary(scope) : null,
-    ["ADMIN", "MANAGER"].includes(scope.role) && handlesStock(scope) ? db.warehouse.count({ where: { companyId: scope.companyId, ...contractStockWhere(scope), active: true, unit: { ...unitsWhere(scope), active: true } } }) : 0,
+    ["ADMIN", "MANAGER"].includes(scope.role) && handlesStock(scope) ? db.warehouse.count({ where: { companyId: scope.companyId, ...contractStockWhere(scope), active: true, unit: { ...unitsWhere(scope), active: true, ...(unit && { id: unit }) } } }) : 0,
     scope.role === "ADMIN" && handlesStock(scope) ? db.unit.count({ where: { ...unitsWhere(scope), active: true } }) : 0,
     operationalQueue ? db.equipmentRequest.findMany({ where: { ...openRequests, status: "WAITING_DELIVERY", equipmentId: { not: null } },
       select: { unitId: true, contractId: true, equipmentId: true, quantity: true } }) : [],
@@ -151,14 +153,26 @@ export async function Dashboard({ scope }: { scope: AccessScope }) {
     WAREHOUSE: [["Ver fila de entregas", "/solicitacoes?status=WAITING_DELIVERY"], ["Registrar entrada", "/estoque?acao=entrada"]],
     EMPLOYEE: [["Solicitar item", "/minhas-solicitacoes?edit=novo"], [personalEquipmentTitle, "/meus-epis"]],
   }[scope.role];
+  /** Leva o filtro de unidade da Visão geral para as telas que o aceitam. */
+  const withUnit = (href: string) => {
+    if (!unit || !/^\/[^/]+\/(alertas|relatorios|colaboradores|estoque|solicitacoes)(\?|#|$)/.test(href)) return href;
+    const [path, hash = ""] = href.split("#");
+    return `${path}${path.includes("?") ? "&" : "?"}unidade=${encodeURIComponent(unit)}${hash && `#${hash}`}`;
+  };
   const requestPath = `${base}/${personal ? "minhas-solicitacoes" : "solicitacoes"}`;
   const historyPath = `${base}/${personal ? "meus-epis" : "entregas"}`;
   const detail = (person: string, quantity: number) => personal ? `Qtd. ${quantity}` : `${person} · Qtd. ${quantity}`;
   return <div className={`dashboard${personal ? " dashboard-personal" : ""}`}>
     <section className="hero">
-      <h1>{personal ? <><span className="dashboard-desktop">Visão geral</span><span className="dashboard-mobile">Olá, {scope.name.trim().split(/\s+/)[0]}!</span></> : "Visão geral"}</h1>
-      <p><span className={personal ? "dashboard-desktop" : undefined}>{scope.company.name} · <strong>{roles[scope.role]}</strong></span>
-        {personal && <span className="dashboard-mobile">Acompanhe seus equipamentos.</span>}</p>
+      <div>
+        <h1>{personal ? <><span className="dashboard-desktop">Visão geral</span><span className="dashboard-mobile">Olá, {scope.name.trim().split(/\s+/)[0]}!</span></> : "Visão geral"}</h1>
+        <p><span className={personal ? "dashboard-desktop" : undefined}>Acompanhe as entregas, as solicitações e os prazos de EPI.</span>
+          {personal && <span className="dashboard-mobile">Acompanhe seus equipamentos.</span>}</p>
+        <p className={`hero-context${personal ? " dashboard-desktop" : ""}`}>{scope.company.name} · <strong>{roles[scope.role]}</strong></p>
+      </div>
+      {!personal && unitOptions.length > 0 && <form action={base} aria-label="Filtrar visão geral por unidade">
+        <DashboardUnitSelect units={unitOptions} selected={unit} />
+      </form>}
     </section>
     {personal && receipts > 0 && <section className="dashboard-mobile mobile-receipt" aria-labelledby="mobile-receipt-title">
       <h2 id="mobile-receipt-title"><Icon name="inventory_2" />Recebimento pendente</h2>
@@ -168,14 +182,14 @@ export async function Dashboard({ scope }: { scope: AccessScope }) {
     {personal && <div className="operation-actions personal-home-actions dashboard-desktop">
       {taskLinks.map(([label, path], index) => <Link className={`button${index === 0 ? " primary" : ""}`} href={base + path} key={path}>{label}</Link>)}
     </div>}
-    {!personal && <StockPriority rows={shortages} href={`${base}/alertas?tipo=estoque`} />}
+    {!personal && <StockPriority rows={shortages} href={withUnit(`${base}/alertas?tipo=estoque`)} />}
     <section className="dashboard-overview" aria-labelledby="dashboard-summary">
       <div className="section-row">
         <h2 id="dashboard-summary">{personal ? "Meu resumo" : "Resumo da operação"}</h2>
         {!personal && <Link className="text-action" href={`${base}/relatorios`}>Abrir relatórios</Link>}
       </div>
       <div className={`stats task-stats ${personal ? "personal-alerts" : ""}`}>{[...cards, ...(!personal ? [demandCard] : []),
-        ...(reviewTotal ? [["Unidades a conferir", reviewTotal, personal ? `${base}/meus-epis#itens-a-conferir` : reportLink("pendencias"), "shield"] as const] : [])].map(([label, value, href, icon], index) => <Link className={`stat task-stat${personal && index === 0 && receipts > 0 ? " dashboard-desktop" : ""}`} key={label} href={href}>
+        ...(reviewTotal ? [["Unidades a conferir", reviewTotal, personal ? `${base}/meus-epis#itens-a-conferir` : team ? `${base}/colaboradores?pendencia=conferencia` : reportLink("pendencias"), "shield"] as const] : [])].map(([label, value, href, icon], index) => <Link className={`stat task-stat${personal && index === 0 && receipts > 0 ? " dashboard-desktop" : ""}`} key={label} href={withUnit(href)}>
         <span className="task-stat-icons"><span><Icon name={icon} /></span><Icon name="expand_more" /></span>
         <strong className="metric-value">{value}</strong><span className="metric-label">{label}</span>
       </Link>)}</div>
@@ -299,8 +313,9 @@ export async function Alerts({ scope, query }: { scope: AccessScope; query: Quer
       tone: row.quantity === 0 ? "danger" : "warning",
       detail: <><span className="table-value">{row.quantity} / {row.minimum} un.</span>
         <progress className="alert-stock-level" value={row.quantity} max={Math.max(row.minimum, 1)} aria-hidden="true" />
+        <small>{minimumSourceLabels[row.source]}</small>
       </>,
-      action: stockAction,
+      action: stockAction && { ...stockAction, href: `${base}/estoque?${row.warehouseId ? `contrato=${encodeURIComponent(row.warehouseId)}` : `unidade=${encodeURIComponent(row.unitId)}`}` },
     })),
     demanda: demand.filter(({ missing }) => missing > 0).map((row) => ({
       ...row, id: `demanda-${row.id}`,
@@ -322,7 +337,7 @@ export async function Alerts({ scope, query }: { scope: AccessScope; query: Quer
   const all = [...records.estoque, ...records.demanda, ...records.ca, ...records.lote];
   const visible = category === "todos" ? all : records[category];
   const counts = { todos: all, ...records };
-  const columns = ["Situação", "Equipamento", "Unidade", category === "estoque" ? "Saldo / mínimo" : "Saldo / prazo", "Ação"];
+  const columns = ["Situação", "Equipamento", category === "estoque" ? "Unidade e contrato" : "Unidade", category === "estoque" ? "Saldo / mínimo" : "Saldo / prazo", "Ação"];
   const stockTone = records.estoque.some(({ tone }) => tone === "danger") ? "danger" : "warning";
   const descriptions = {
     todos: "Registros identificados",
@@ -373,7 +388,7 @@ export async function Alerts({ scope, query }: { scope: AccessScope; query: Quer
             })}</tbody>
           </table>
         </div> : <p className="empty">{category === "todos" ? "Nenhum alerta identificado nas unidades consultadas." : "Nenhum alerta identificado nesta categoria."}</p>}
-        <footer>Estoque mínimo padrão de {defaultStockMinimum} unidades, salvo configuração específica. A ausência de alertas de validade, por si só, não comprova regularidade.</footer>
+        <footer>Estoque mínimo por contrato: específico do contrato, senão o geral do item na unidade, senão o padrão de {defaultStockMinimum} unidades. A ausência de alertas de validade, por si só, não comprova regularidade.</footer>
       </section>
     </>}
 

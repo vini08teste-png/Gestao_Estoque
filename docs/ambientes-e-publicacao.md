@@ -56,7 +56,11 @@ Para usar o Chrome instalado, defina `$env:PLAYWRIGHT_CHANNEL = 'chrome'`. A su�
 
 1. Use o repositório GitHub do projeto e a branch `main`. No Vercel, selecione **Next.js** e a raiz `./`. O build padrão usa `npm run build`.
 2. Conecte o PostgreSQL do Neon ao projeto. Confirme que `DATABASE_URL` está disponível como segredo no ambiente **Production**. Deixe `LOCAL_HTTP` sem configuração em produção. Use banco separado para testar antes de liberar uma alteração.
-3. O build de produção no Vercel aplica as migrações antes da compilação. Para a migração, usa `DATABASE_URL_UNPOOLED` quando disponível e `DATABASE_URL` nos demais casos. Para outros ambientes, execute `npm run db:migrate` com a conexão do banco correspondente.
+3. O build **não** aplica migrações por padrão. A migração é um passo consciente:
+   - Faça backup ou crie uma branch do Neon a partir da produção e ensaie `npm run db:migrate` nela.
+   - Depois, aplique na produção de uma destas formas: execute `npm run db:migrate` com a conexão oficial em um ambiente seguro, **ou** defina `RUN_DB_MIGRATIONS=true` no ambiente **Production** do Vercel apenas para o deploy que deve migrar e remova a variável em seguida.
+   - Com `RUN_DB_MIGRATIONS=true`, o build usa `DATABASE_URL_UNPOOLED` quando disponível e `DATABASE_URL` nos demais casos.
+   - As migrações deste projeto são aditivas: o código anterior continua funcionando com o banco já migrado. Por isso, migre **antes** de publicar o código novo.
 4. Em um banco novo, execute `npm run db:seed` uma vez com `INITIAL_ADMIN_NAME`, `INITIAL_ADMIN_EMAIL` e `INITIAL_ADMIN_PASSWORD` disponíveis somente ao processo de inicialização. Com a integração do Neon, os segredos do Vercel podem estar disponíveis durante o deploy e protegidos contra cópia pelo CLI. Nesse caso, faça a inicialização em um ambiente seguro que já receba esses segredos.
 5. Publique ou faça **Redeploy** após configurar as variáveis. Abra `/login` no domínio final e confira o acesso, a seleção de empresa e a **Visão geral**.
 

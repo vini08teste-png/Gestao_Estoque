@@ -91,3 +91,10 @@ export async function seedScenario(db: PrismaClient, companyId: "tsa" | "lynx" =
   return { tag, worker, outside, unit, outsideUnit, manager, supervisor, employeeAccount, operator,
     uniform, scarce, hidden, hiddenDelivery, outsideRequest, warehouse };
 }
+
+export async function createAdmin(db: PrismaClient, companyId: "tsa" | "lynx", tag: string) {
+  const password = `Teste-admin-${randomUUID()}`;
+  const account = await db.user.create({ data: { email: `admin-${companyId}-${randomUUID()}@example.test`, passwordHash: await hashPassword(password),
+    scopes: { create: { companyId, name: `Administração ${tag}`, role: "ADMIN", allUnits: true } } } });
+  return { ...account, password };
+}

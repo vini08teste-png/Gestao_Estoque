@@ -442,7 +442,8 @@ test("login e resumo pessoal são navegáveis por teclado e em tela estreita", a
   await expect(page.locator("main")).toBeFocused();
   await page.setViewportSize({ width: 320, height: 740 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
-  await expect(page.getByRole("heading", { name: "Meu resumo" })).toBeVisible();
+  // Desde a UI/UX 2.0, o resumo pessoal no celular é apresentado como "Meus equipamentos".
+  await expect(page.getByRole("heading", { name: "Meus equipamentos" })).toBeVisible();
   await checkAccessibility();
   await page.goto("/tsa/minhas-solicitacoes?edit=novo");
   await expect(page.getByRole("combobox", { name: "Item", exact: true })).toBeVisible();
@@ -796,8 +797,11 @@ test("o gestor define um mínimo na unidade e o alerta usa o saldo elegível", a
   await page.getByRole("button", { name: "Salvar e continuar" }).click();
   await expect(page.getByRole("status")).toHaveText("Alterações salvas.");
   await page.goto("/tsa/alertas?tipo=estoque");
+  // Nenhum contrato da unidade tem o item: a unidade recebe um único alerta, em vez de um por contrato.
   const alert = page.getByRole("region", { name: "Alertas identificados" })
     .getByRole("row").filter({ hasText: scenario.hidden.item.name });
+  await expect(alert).toHaveCount(1);
+  await expect(alert).toContainText("Nenhum contrato com o item");
   await expect(alert).toContainText("0 / 20 un.");
   await expect(alert).toContainText("Estoque zerado");
   await page.goto("/tsa/estoque?acao=minimos");

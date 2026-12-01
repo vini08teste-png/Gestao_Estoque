@@ -34,8 +34,15 @@ export async function personalEquipmentSummary(scope: AccessScope) {
     if (balance === used && !equipmentInUse.has(row.equipmentId)) equipmentInUse.set(row.equipmentId, { id: row.id, name: row.equipment.name });
   }
   const applicable = expectedByRole(rules, employee.jobTitle);
-  const missing = applicable.map((rule) => ({ ...rule, missing: Math.max(0, rule.quantity - (used.get(rule.equipmentId) ?? 0) - (pending.get(rule.equipmentId) ?? 0) - (review.get(rule.equipmentId) ?? 0)) }))
-    .filter((rule) => rule.missing > 0);
+  // Em uso: acompanhado pelo sistema. A conferir: registros anteriores ainda não validados.
+  // Faltante: o que a regra espera e não está coberto por itens em uso, recebimentos a confirmar ou registros a conferir.
+  const coverage = applicable.map((rule) => {
+    const covered = (used.get(rule.equipmentId) ?? 0) + (pending.get(rule.equipmentId) ?? 0);
+    const toReview = Math.min(review.get(rule.equipmentId) ?? 0, Math.max(0, rule.quantity - covered));
+    return { ...rule, toReview, missing: Math.max(0, rule.quantity - covered - toReview) };
+  });
+  const missing = coverage.filter((rule) => rule.missing > 0);
+  const awaitingReview = coverage.filter((rule) => rule.toReview > 0);
   const items = [...equipmentInUse].map(([equipmentId, item]) => ({ ...item, quantity: used.get(equipmentId) ?? 0 }));
-  return { inUse: [...used.values()].reduce((sum, value) => sum + value, 0), toReview: [...review.values()].reduce((sum, value) => sum + value, 0), items, missing, configured: rules.length > 0, applicable: applicable.length > 0 };
+  return { inUse: [...used.values()].reduce((sum, value) => sum + value, 0), toReview: [...review.values()].reduce((sum, value) => sum + value, 0), items, missing, awaitingReview, configured: rules.length > 0, applicable: applicable.length > 0 };
 }

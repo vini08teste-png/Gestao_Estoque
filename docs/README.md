@@ -12,6 +12,8 @@ O sistema controla o estoque, as solicitações e as entregas de EPIs e uniforme
 | [Arquitetura, dados e segurança](arquitetura-e-dados.md) | Organização do código, rotas, tabelas, integridade e autorização. |
 | [Ambientes, testes e publicação](ambientes-e-publicacao.md) | Como rodar localmente, validar mudanças e publicar no Vercel com Neon. |
 | [Refatoração das regras operacionais](refatoracao-operacional.md) | R.O., saldo em uso, ajustes, transferências, encerramento e validação das migrações. |
+| [Revisão complementar](revisao-complementar.md) | Conferência inicial, recebimentos de desligados, remoção do R.O., encerramento de contratos e decisões pendentes. |
+| [Etapa final da refatoração operacional](etapa-final-refatoracao-operacional.md) | Reativação de contratos, cancelamento automático, devoluções, mínimo por contrato, refinamentos de lógica e publicação. |
 | [Fundação visual · Fase 1](ui-ux-2.0/implementacao-fase-1.md) | Temas, componentes compartilhados, hierarquia de ações e validação de interface. |
 | [Layout global e navegação · Fase 2](ui-ux-2.0/implementacao-fase-2.md) | Grupos por perfil, menu mobile, pendências e contexto no cabeçalho. |
 | [Operação · Fase 3](ui-ux-2.0/implementacao-fase-3.md) | Estoque, solicitações, entregas, colaboradores, equipes e contratos. |

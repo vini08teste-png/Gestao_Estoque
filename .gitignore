@@ -9,5 +9,5 @@ next-env.d.ts
 test-results/
 playwright-report/
 .vercel
-ui-ux-2.0/
+/ui-ux-2.0/
 prints-sistema/

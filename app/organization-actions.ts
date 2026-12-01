@@ -79,7 +79,49 @@ export async function saveUnit(companyId: string, id: string | null, _: FormResu
   return finishSave(result, data, `/${companyId}/unidades`);
 }
 
+const contractChangeCancellation = "Cancelado automaticamente por mudança de contrato.";
+const deactivationCancellation = "Cancelado automaticamente pelo desligamento do colaborador.";
+const openRequestStatuses = ["WAITING_CATALOG", "PENDING_APPROVAL", "WAITING_DELIVERY"] as const;
+
+/**
+ * Cancela solicitações abertas na mesma transação da alteração do cadastro, com auditoria por pedido.
+ * Pedidos já atendidos não são alcançados porque o atendimento muda a situação para concluída antes de registrar a entrega.
+ */
+async function cancelOpenRequests(tx: Prisma.TransactionClient, companyId: string, actor: string, employeeId: string,
+  where: Prisma.EquipmentRequestWhereInput, reason: string, note: object) {
+  const requests = await tx.equipmentRequest.findMany({ where: { AND: [where, { companyId, employeeId, status: { in: [...openRequestStatuses] } }] },
+    select: { id: true, status: true, contractId: true } });
+  for (const request of requests) {
+    const cancelled = await tx.equipmentRequest.updateMany({ where: { companyId, id: request.id, status: request.status },
+      data: { status: "CANCELLED", decisionNote: reason } });
+    if (cancelled.count !== 1) throw new FormError("Uma solicitação deste colaborador mudou durante a alteração. Atualize a página e tente novamente.");
+    await tx.equipmentEvent.create({ data: { companyId, actorId: actor, subjectId: request.id, kind: "CANCELLED", note: JSON.stringify({
+      reason, automatic: true, employeeId, previousStatus: request.status, fromContractId: request.contractId, ...note,
+    }) } });
+  }
+  return requests.length;
+}
+
+/**
+ * Cancela as solicitações abertas dos contratos cujo vínculo com o colaborador foi encerrado.
+ * Pedidos antigos sem contrato pertencem ao contrato principal anterior.
+ */
+async function cancelRequestsOfRemovedContracts(tx: Prisma.TransactionClient, companyId: string, actor: string, employeeId: string,
+  before: Set<string>, after: Set<string>, previousPrimary: string | null) {
+  const removed = [...before].filter((contract) => !after.has(contract));
+  if (!removed.length) return 0;
+  const added = [...after].filter((contract) => !before.has(contract));
+  return cancelOpenRequests(tx, companyId, actor, employeeId, { OR: [{ contractId: { in: removed } },
+    ...(previousPrimary && removed.includes(previousPrimary) ? [{ contractId: null }] : [])] },
+  contractChangeCancellation, { toContractIds: added });
+}
+
+/** Desligamento: todas as solicitações abertas do colaborador são canceladas. */
+const cancelRequestsOfDeactivation = (tx: Prisma.TransactionClient, companyId: string, actor: string, employeeId: string) =>
+  cancelOpenRequests(tx, companyId, actor, employeeId, {}, deactivationCancellation, { deactivation: true });
+
 export async function saveEmployee(companyId: string, id: string | null, _: FormResult, data: FormData) {
+  let cancelledRequests = 0;
   const result = await save(companyId, async (tx, actor, scope) => {
     const unitId = required(data, "unit", "a unidade");
     const contractId = text(data, "contract") || null;
@@ -107,6 +149,8 @@ export async function saveEmployee(companyId: string, id: string | null, _: Form
       select: { id: true },
     })) throw new FormError("Selecione um contrato ativo da mesma unidade.");
     const previous = id ? await tx.employee.findUnique({ where: { companyId_id: { companyId, id } }, include: { contractLinks: true } }) : null;
+    const contractsBefore = new Set([...(previous?.contractId ? [previous.contractId] : []), ...(previous?.contractLinks.map(({ warehouseId }) => warehouseId) ?? [])]);
+    let contractsAfter = new Set([...(contractId ? [contractId] : []), ...(previous?.contractLinks.map(({ warehouseId }) => warehouseId) ?? [])]);
     const person = id ? await tx.employee.update({ where: { companyId_id: { companyId, id } }, data: { ...values, supervisorId: null } }) :
       await tx.employee.create({ data: { companyId, ...values } });
     if (previous && (previous.unitId !== unitId || previous.contractId !== contractId)) {
@@ -136,6 +180,7 @@ export async function saveEmployee(companyId: string, id: string | null, _: Form
         const after = linked.includes(warehouseId) ? managed.has(warehouseId) : null;
         if (before !== after) await organizationEvent(tx, companyId, actor, person.id, "EMPLOYEE_CONTRACT_CHANGED", { contractId: warehouseId, before, after });
       }
+      contractsAfter = new Set(linked);
       await tx.employeeContract.deleteMany({ where: { companyId, employeeId: person.id } });
       if (linked.length) await tx.employeeContract.createMany({ data: linked.map((warehouseId) => ({
         companyId, employeeId: person.id, warehouseId, manages: managed.has(warehouseId),
@@ -145,11 +190,20 @@ export async function saveEmployee(companyId: string, id: string | null, _: Form
         if (supervisor) throw new FormError("Marque pelo menos um contrato de responsabilidade operacional ou altere o perfil em Acessos e perfis.");
       }
     }
+    if (previous?.active && !values.active) cancelledRequests = await cancelRequestsOfDeactivation(tx, companyId, actor, person.id);
+    else if (previous) cancelledRequests = await cancelRequestsOfRemovedContracts(tx, companyId, actor, person.id, contractsBefore, contractsAfter, previous.contractId);
   }, id ? canAdminister : canAddEmployees);
+  if (result.success && cancelledRequests) {
+    const what = cancelledRequests === 1 ? "1 solicitação anterior foi cancelada." : `${cancelledRequests} solicitações anteriores foram canceladas.`;
+    const message = `${data.get("active") === "on" ? "Contrato atualizado." : "Desligamento registrado."} ${what}`;
+    if (data.get("continue") !== "on") redirect(`/${companyId}/colaboradores?${data.get("active") === "on" ? "" : "resultado=desativado&"}cancelados=${cancelledRequests}`);
+    return { success: message };
+  }
   return finishSave(result, data, `/${companyId}/colaboradores`);
 }
 
 export async function removeEmployee(companyId: string, id: string, mode: "delete" | "deactivate", _: FormResult) {
+  let cancelled = 0;
   const result = await save(companyId, async (tx, actor) => {
     const key = { companyId_id: { companyId, id } };
     const employee = await tx.employee.findUnique({ where: key, select: employeeRemovalSelect });
@@ -162,6 +216,7 @@ export async function removeEmployee(companyId: string, id: string, mode: "delet
       return;
     }
     await tx.employee.update({ where: key, data: { active: false } });
+    cancelled = await cancelRequestsOfDeactivation(tx, companyId, actor, id);
     if (employee.scope?.active) {
       await tx.userScope.update({
         where: { companyId_userId: { companyId, userId: employee.scope.userId } },
@@ -173,7 +228,7 @@ export async function removeEmployee(companyId: string, id: string, mode: "delet
       after: { active: false, accessActive: employee.scope ? false : null },
     });
   });
-  if (result.success) redirect(`/${companyId}/colaboradores?resultado=${mode === "delete" ? "apagado" : "desativado"}`);
+  if (result.success) redirect(`/${companyId}/colaboradores?resultado=${mode === "delete" ? "apagado" : "desativado"}${cancelled ? `&cancelados=${cancelled}` : ""}`);
   return result;
 }
 
@@ -228,12 +283,20 @@ export async function grantSupervisorAccess(companyId: string, employeeId: strin
     const role = hasAssignment ? "SUPERVISOR" : "EMPLOYEE";
     if (access) {
       if (role === access.role) return;
+      // A alteração vale somente para esta empresa: o vínculo de acesso é por empresa e os demais
+      // campos (unidades, outras empresas, conta e histórico) permanecem como estavam.
+      // Sem vínculo ativo de colaborador, a conta não recebe o portal pessoal: o acesso nesta empresa
+      // fica desativado até que um administrador decida o perfil em Acessos e perfis.
+      const workLinks = employee.contractLinks.filter(({ manages }) => !manages).map(({ warehouseId }) => warehouseId);
+      const collaborator = role === "SUPERVISOR" || await tx.warehouse.count({ where: { companyId, active: true, unit: { active: true },
+        id: { in: [...(employee.contractId ? [employee.contractId] : []), ...workLinks] } } }) > 0;
       await tx.userScope.update({
         where: { companyId_userId: { companyId, userId: access.userId } },
-        data: { role },
+        data: { role, ...(!collaborator && { active: false }) },
       });
       await organizationEvent(tx, companyId, actor, employeeId, "ACCESS_CHANGED", {
         userId: access.userId, before: access.role, after: role, operationalAssignments: hasAssignment,
+        ...(!collaborator && { accessActive: false, reason: "sem-vinculo-ativo-de-colaborador" }),
       });
       return;
     }

@@ -11,14 +11,16 @@ import { attachmentLimit, replacementPhotoTypes } from "@/lib/attachment-limits"
 import { db } from "@/lib/db";
 import { canCloseContract, canTransferStock, contractPending, operatingContracts } from "@/lib/contract-operations";
 import { contractStockWhere, employeeContractsWhere, employeesWhere, managedContracts, unitsWhere } from "@/lib/directory";
-import { canCheckEquipment, canCloseReceipt, canSetStockMinimum, deliveryCorrectionFields, handlesStock, hasPersonalEquipment, operationalDeliveryWhere, ownEmployeeId, requestWhere } from "@/lib/equipment-access";
-import { brazilDay, jobTitleKey, receiptClosureReasons, remainingItemQuantity, retirementLabels, todayInBrazil } from "@/lib/equipment";
+import { canCheckEquipment, canCloseReceipt, canSetContractMinimum, canSetStockMinimum, deliveryCorrectionFields, handlesStock, hasPersonalEquipment, operationalDeliveryWhere, ownEmployeeId, requestWhere } from "@/lib/equipment-access";
+import { allocateConference, brazilDay, jobTitleKey, receiptClosureReasons, remainingItemQuantity, retirementLabels, todayInBrazil, unregisteredLimit } from "@/lib/equipment";
+import { conferenceGroups, conferenceOrder, conferenceRowSelect, conferenceWhere } from "@/lib/equipment-check";
+import { closedContractReturn, deliveryOriginLot } from "@/lib/delivery-returns";
 import { text, type FormResult } from "@/lib/forms";
 import { finishSave } from "@/lib/form-navigation";
 import { planHistoryImport, readHistoryImport, type HistoryImportResult } from "@/lib/history-import";
 import { contractNumberLabel } from "@/lib/organization";
 import { receiptHash, receiptPreview, receiptTerm } from "@/lib/receipt-signature";
-import { availableLotWhere } from "@/lib/stock-availability";
+import { availableLotWhere, defaultStockMinimum } from "@/lib/stock-availability";
 
 class InputError extends Error {}
 const invalid = (message: string): never => { throw new InputError(message); };
@@ -278,8 +280,56 @@ export async function closeContract(companyId: string, id: string, _: FormResult
   return result;
 }
 
+/**
+ * Reativa um contrato encerrado. Somente o administrador da empresa pode fazê-lo.
+ * Preserva o identificador e o histórico; não restaura vínculos, responsáveis, saldos ou solicitações.
+ */
+export async function reopenContract(companyId: string, id: string, _: FormResult) {
+  const result = await mutate(companyId, canAdminister, async (tx, _scope, actorId) => {
+    const contract = await tx.warehouse.findUnique({ where: { companyId_id: { companyId, id } }, select: { active: true, unitId: true, contractNumber: true } });
+    if (!contract) return invalid("Contrato indisponível nesta empresa.");
+    const updated = await tx.warehouse.updateMany({ where: { companyId, id, active: false }, data: { active: true } });
+    if (!updated.count) return invalid("O contrato já está ativo.");
+    await tx.equipmentEvent.create({ data: { companyId, actorId, subjectId: id, kind: "CONTRACT_REOPENED",
+      note: JSON.stringify({ unitId: contract.unitId, contractNumber: contract.contractNumber, before: "Encerrado", after: "Ativo" }) } });
+  });
+  if (result.success) redirect(`/${companyId}/contratos?reativado=1`);
+  return result;
+}
+
+/**
+ * Mínimo opcional de um item em um contrato. Sem valor, o contrato herda o mínimo geral do item na unidade.
+ * Zero é um limite válido: desativa o alerta de saldo baixo, mantendo o de estoque zerado. Não movimenta quantidades.
+ */
+export async function saveContractStockMinimum(companyId: string, warehouseId: string, equipmentId: string, _: FormResult, data: FormData) {
+  return mutate(companyId, canSetContractMinimum, async (tx, scope, actorId) => {
+    const contract = await tx.warehouse.findFirst({ where: { AND: [operatingContracts(scope), { id: warehouseId }] }, select: { unitId: true } });
+    if (!contract) return invalid("Contrato ativo indisponível no seu escopo.");
+    if (!await tx.equipment.findUnique({ where: { companyId_id: { companyId, id: equipmentId }, active: true }, select: { id: true } })) {
+      return invalid("Selecione um item ativo desta empresa.");
+    }
+    const inherit = data.get("inherit") === "on";
+    const raw = text(data, "quantity");
+    const quantity = inherit ? null : Number(raw);
+    if (!inherit && (!/^\d+$/.test(raw) || quantity! > 1_000_000)) return invalid("Informe um número inteiro de 0 a 1.000.000 ou utilize o mínimo geral do item.");
+    if (quantity !== null && !canSetStockMinimum(scope)) {
+      // O R.O. pode reforçar o limite do contrato, mas não reduzi-lo abaixo do mínimo geral (o que silenciaria o alerta).
+      const general = (await tx.stockMinimum.findUnique({ where: { companyId_unitId_equipmentId: { companyId, unitId: contract.unitId, equipmentId } },
+        select: { quantity: true } }))?.quantity ?? defaultStockMinimum;
+      if (quantity < general) return invalid(`O mínimo do contrato não pode ser menor que o mínimo geral do item (${general} un.). Para reduzir, procure o gestor.`);
+    }
+    const key = { companyId, warehouseId, equipmentId };
+    const before = (await tx.contractStockMinimum.findUnique({ where: { companyId_warehouseId_equipmentId: key }, select: { quantity: true } }))?.quantity ?? null;
+    if (before === quantity) return;
+    if (quantity === null) await tx.contractStockMinimum.delete({ where: { companyId_warehouseId_equipmentId: key } });
+    else await tx.contractStockMinimum.upsert({ where: { companyId_warehouseId_equipmentId: key }, create: { ...key, quantity }, update: { quantity } });
+    await tx.equipmentEvent.create({ data: { companyId, actorId, subjectId: warehouseId, kind: "STOCK_MINIMUM_CHANGED",
+      note: JSON.stringify({ level: "contrato", unitId: contract.unitId, warehouseId, equipmentId, before, after: quantity }) } });
+  });
+}
+
 export async function saveStockMinimum(companyId: string, _: FormResult, data: FormData) {
-  const result = await mutate(companyId, canSetStockMinimum, async (tx, scope) => {
+  const result = await mutate(companyId, canSetStockMinimum, async (tx, scope, actorId) => {
     const unitId = field(data, "unit", "Unidade");
     const equipmentId = field(data, "equipment", "Item");
     const raw = text(data, "quantity");
@@ -291,14 +341,21 @@ export async function saveStockMinimum(companyId: string, _: FormResult, data: F
     ]);
     if (!unit || !item) return invalid("Selecione uma unidade no seu escopo e um item ativo desta empresa.");
     const key = { companyId, unitId, equipmentId };
+    const before = (await tx.stockMinimum.findUnique({ where: { companyId_unitId_equipmentId: key }, select: { quantity: true } }))?.quantity ?? null;
     await tx.stockMinimum.upsert({ where: { companyId_unitId_equipmentId: key }, create: { ...key, quantity }, update: { quantity } });
+    if (before !== quantity) await tx.equipmentEvent.create({ data: { companyId, actorId, subjectId: unitId, kind: "STOCK_MINIMUM_CHANGED",
+      note: JSON.stringify({ level: "unidade", unitId, equipmentId, before, after: quantity }) } });
   });
   return finishSave(result, data, `/${companyId}/estoque?acao=minimos#minimos-cadastrados`);
 }
 
 export async function resetStockMinimum(companyId: string, unitId: string, equipmentId: string, _: FormResult) {
-  return mutate(companyId, canSetStockMinimum, async (tx, scope) => {
+  return mutate(companyId, canSetStockMinimum, async (tx, scope, actorId) => {
+    const before = await tx.stockMinimum.findFirst({ where: { companyId, unitId, equipmentId, unit: unitsWhere(scope) }, select: { quantity: true } });
+    if (!before) return;
     await tx.stockMinimum.deleteMany({ where: { companyId, unitId, equipmentId, unit: unitsWhere(scope) } });
+    await tx.equipmentEvent.create({ data: { companyId, actorId, subjectId: unitId, kind: "STOCK_MINIMUM_CHANGED",
+      note: JSON.stringify({ level: "unidade", unitId, equipmentId, before: before.quantity, after: null }) } });
   });
 }
 
@@ -547,7 +604,7 @@ export async function registerDelivery(companyId: string, id: string, requestId:
     const request = requestId ? await tx.equipmentRequest.findFirst({
       where: { ...requestWhere(scope), id: requestId },
       include: {
-        replacementFor: { select: { id: true, employeeId: true, deliveredAt: true, voidedAt: true, quantity: true, returnedQuantity: true, replacedWithoutReturn: true, conferenceMissing: true } },
+        replacementFor: { select: { id: true, employeeId: true, warehouseId: true, retirement: { select: { deliveryId: true } }, deliveredAt: true, voidedAt: true, quantity: true, returnedQuantity: true, replacedWithoutReturn: true, conferenceMissing: true } },
         itemReturn: { select: { returnedAt: true } },
       },
     }) : null;
@@ -562,6 +619,10 @@ export async function registerDelivery(companyId: string, id: string, requestId:
     const employee = await tx.employee.findFirst({ where: { ...(request ? { companyId } : employeesWhere(scope)), id: employeeId,
       active: true, ...(paper && { unit: { active: true } }) }, include: { contractLinks: { select: { warehouseId: true } } } });
     if (!employee) return invalid("O colaborador não está ativo ou não pertence ao seu escopo.");
+    // O próprio destinatário pode registrar a entrega com baixa, mas a confirmação é sempre uma ação separada.
+    // A ficha de papel cria confirmação histórica, por isso não pode ser lançada para o próprio cadastro.
+    const selfRegistered = employee.id === ownEmployeeId(scope) || employee.id === scope.employee?.id;
+    if (paper && selfRegistered) return invalid("O registro anterior do próprio cadastro gera confirmação histórica e deve ser feito por outro responsável.");
     const equipmentId = await resolveEquipment(tx, companyId, data, request ? request.equipmentId ?? "" : paper ? null : field(data, "equipment", "Item"));
     const today = todayInBrazil();
     const quantity = request?.quantity ?? count(data);
@@ -578,12 +639,30 @@ export async function registerDelivery(companyId: string, id: string, requestId:
         if (returnedAt < source.deliveredAt || returnedAt > deliveredAt) return invalid("A data de devolução deve ficar entre a entrega original e a substituição.");
         if (!request.itemReturn) {
           if (quantity > remainingItemQuantity(source)) return invalid("O pedido ultrapassa a quantidade disponível para devolução.");
-          await tx.deliveryReturn.create({ data: { companyId, requestId: request.id, deliveryId: source.id, actorId, quantity, returnedAt } });
+          // Mesma regra da devolução independente: apto volta ao lote de origem identificado e disponível; o padrão é descarte.
+          const condition = text(data, "returnCondition") === "apto" ? "apto" : "descarte";
+          let origin: { companyId: string; warehouseId: string; lotId: string } | null = null;
+          if (condition === "apto") {
+            if (source.retirement) return invalid("O item antigo foi retirado de uso. Registre a devolução para descarte.");
+            const lotId = await deliveryOriginLot(tx, companyId, source.warehouseId, source.id);
+            const lot = lotId && await tx.equipmentLot.findFirst({ where: { companyId, id: lotId, ...availableLotWhere(today) }, select: { id: true } });
+            if (!lotId || !lot || !source.warehouseId) return invalid("O lote original do item antigo não foi identificado ou está indisponível. Registre a devolução para descarte.");
+            if (!await tx.warehouse.count({ where: { companyId, id: source.warehouseId, active: true } })) return invalid(closedContractReturn);
+            origin = { companyId, warehouseId: source.warehouseId, lotId };
+          }
+          await tx.deliveryReturn.create({ data: { companyId, requestId: request.id, deliveryId: source.id, actorId, quantity, returnedAt,
+            condition, warehouseId: origin?.warehouseId ?? null, lotId: origin?.lotId ?? null } });
           await tx.delivery.update({
             where: { companyId_id: { companyId, id: source.id } }, data: { returnedQuantity: { increment: quantity } },
           });
+          if (origin) {
+            const credited = await tx.stock.updateMany({ where: { ...origin, quantity: { lte: 2_147_483_647 - quantity } }, data: { quantity: { increment: quantity } } });
+            if (credited.count !== 1) return invalid("Não foi possível devolver essa quantidade ao estoque.");
+            await tx.stockMovement.create({ data: { ...origin, actorId, delta: quantity, tradeReturnId: request.id } });
+          }
           await tx.equipmentEvent.create({
-            data: { companyId, subjectId: source.id, actorId, kind: "RETURNED_FOR_DISPOSAL", note: request.id },
+            data: { companyId, subjectId: source.id, actorId, kind: origin ? "RETURNED_TO_STOCK" : "RETURNED_FOR_DISPOSAL",
+              note: origin ? JSON.stringify({ requestId: request.id, quantity, lotId: origin.lotId, warehouseId: origin.warehouseId }) : request.id },
           });
         }
       } else if (!request.returnException) {
@@ -619,7 +698,8 @@ export async function registerDelivery(companyId: string, id: string, requestId:
         ...(paper && { receipt: { create: { actorId, historical: true } } }) },
     });
     if (warehouseId) await deductDeliveryStock(tx, { companyId, warehouseId }, id, actorId, stocks, quantity);
-    await tx.equipmentEvent.create({ data: { companyId, subjectId: id, actorId, kind: paper ? "PAPER_RECORDED" : "DELIVERED" } });
+    await tx.equipmentEvent.create({ data: { companyId, subjectId: id, actorId, kind: paper ? "PAPER_RECORDED" : "DELIVERED",
+      ...(selfRegistered && { note: JSON.stringify({ selfRegistered: true, recipientId: employee.id, warehouseId, quantity }) }) } });
     if (request) {
       await tx.equipmentEvent.create({ data: { companyId, subjectId: request.id, actorId, kind: "COMPLETED" } });
     }
@@ -823,26 +903,81 @@ export async function voidDelivery(companyId: string, id: string, _: FormResult,
   return result;
 }
 
-export async function checkHistoricalEquipment(companyId: string, id: string, revision: number, eligible: number, _: FormResult, data: FormData) {
+async function checkableEmployee(tx: Prisma.TransactionClient, scope: AccessScope, employeeId: string) {
+  const employee = await tx.employee.findFirst({ where: { ...employeesWhere(scope), id: employeeId, active: true }, select: { id: true } });
+  if (!employee) return invalid("Colaborador ativo indisponível no seu escopo.");
+  return employee;
+}
+
+/**
+ * Conferência inicial de um item: registra quantas unidades das entregas anteriores continuam com o colaborador.
+ * Não altera estoque, entregas originais, confirmações ou comprovantes. A falta é atribuída às entregas mais antigas.
+ */
+export async function checkEmployeeEquipment(companyId: string, employeeId: string, equipmentId: string, token: string, _: FormResult, data: FormData) {
   return mutate(companyId, canCheckEquipment, async (tx, scope, actorId) => {
-    const row = await tx.delivery.findFirst({ where: { AND: [operationalDeliveryWhere(scope), {
-      id, trackedUsage: false, retirement: null, OR: [{ warehouseId: null }, { receipt: { isNot: null } }],
-    }] }, include: { receipt: { select: { deliveryId: true } } } });
-    if (!row) return invalid("Entrega anterior indisponível para conferência no seu escopo.");
-    const available = remainingItemQuantity({ ...row, conferenceMissing: 0 });
-    if (row.conferenceRevision !== revision || available !== eligible) return invalid("O registro mudou. Atualize a página e confira novamente.");
+    await checkableEmployee(tx, scope, employeeId);
+    const groups = conferenceGroups(await tx.delivery.findMany({
+      where: conferenceWhere(scope, employeeId, equipmentId), select: conferenceRowSelect, orderBy: conferenceOrder,
+    }));
+    const group = groups[0];
+    if (!group) return invalid("Não há entregas anteriores deste item para conferir no seu escopo.");
+    if (group.token !== token) return invalid("O registro mudou. Atualize a página e confira novamente.");
+    if (group.openReplacement) return invalid("Há uma troca em aberto para este item. Conclua ou cancele a troca antes da conferência.");
     const raw = text(data, "located");
     const located = Number(raw);
-    if (!/^\d+$/.test(raw) || located > available || available === 0) return invalid("Informe quantas unidades foram localizadas dentro do saldo elegível.");
-    const missing = available - located;
-    const unregistered = data.has("unregistered");
-    if (revision && missing === row.conferenceMissing && unregistered === row.conferenceUnregistered) return invalid("A conferência já está registrada com essa quantidade.");
-    await tx.delivery.update({ where: { companyId_id: { companyId, id }, conferenceRevision: revision },
-      data: { conferenceRevision: { increment: 1 }, conferenceMissing: missing, conferenceUnregistered: unregistered } });
-    await tx.equipmentEvent.create({ data: { companyId, actorId, subjectId: id, kind: revision ? "EQUIPMENT_CHECK_CORRECTED" : "EQUIPMENT_CHECKED",
-      note: JSON.stringify({ deliveryId: id, employeeId: row.employeeId, equipmentId: row.equipmentId, eligible: available,
-        before: revision ? { located: available - row.conferenceMissing, missing: row.conferenceMissing, unregistered: row.conferenceUnregistered } : null,
-        after: { located, missing, unregistered } }) } });
+    if (!/^\d+$/.test(raw) || located > group.eligible) {
+      return invalid(`Informe quantas unidades estão com o colaborador, de 0 a ${group.eligible}.`);
+    }
+    const allocation = allocateConference(group.rows, located);
+    if (group.fullyChecked && allocation.every(({ row, missing }) => row.conferenceMissing === missing)) {
+      return invalid("A conferência já está registrada com essa quantidade.");
+    }
+    const checkedAt = new Date();
+    const changes = allocation.filter(({ row, missing }) => row.conferenceRevision === 0 || row.conferenceMissing !== missing);
+    for (const { row, missing } of changes) {
+      const updated = await tx.delivery.updateMany({
+        where: { companyId, id: row.id, conferenceRevision: row.conferenceRevision, conferenceMissing: row.conferenceMissing },
+        data: { conferenceRevision: { increment: 1 }, conferenceMissing: missing, conferenceAt: checkedAt },
+      });
+      if (updated.count !== 1) return invalid("O registro mudou. Atualize a página e confira novamente.");
+    }
+    const correction = group.rows.some((row) => row.conferenceRevision > 0);
+    const kind = correction ? "EQUIPMENT_CHECK_CORRECTED" : "EQUIPMENT_CHECKED";
+    const summary = { employeeId, equipmentId, eligible: group.eligible,
+      before: correction ? { located: group.located, notLocated: group.notLocated, pending: group.pending } : null,
+      after: { located, notLocated: group.eligible - located } };
+    await tx.equipmentEvent.create({ data: { companyId, actorId, subjectId: employeeId, kind, occurredAt: checkedAt,
+      note: JSON.stringify({ ...summary, deliveries: allocation.map(({ row, missing, located }) => ({
+        deliveryId: row.id, eligible: row.eligible, before: row.conferenceRevision ? row.eligible - row.conferenceMissing : null, located, missing,
+      })) }) } });
+    await tx.equipmentEvent.createMany({ data: changes.map(({ row, missing, located }) => ({
+      companyId, actorId, subjectId: row.id, kind, occurredAt: checkedAt,
+      note: JSON.stringify({ employeeId, equipmentId, eligible: row.eligible,
+        before: row.conferenceRevision ? { located: row.eligible - row.conferenceMissing, missing: row.conferenceMissing } : null,
+        after: { located, missing } }),
+    })) });
+  });
+}
+
+/** Itens encontrados com o colaborador sem entrega registrada. Fica apenas identificado; nenhuma entrega é criada. */
+export async function saveUnregisteredEquipment(companyId: string, employeeId: string, _: FormResult, data: FormData) {
+  return mutate(companyId, canCheckEquipment, async (tx, scope, actorId) => {
+    await checkableEmployee(tx, scope, employeeId);
+    const equipmentId = field(data, "equipment", "Item");
+    const raw = text(data, "quantity");
+    const quantity = Number(raw);
+    if (!/^\d+$/.test(raw) || quantity > unregisteredLimit) return invalid(`Informe uma quantidade de 0 a ${unregisteredLimit}. Use 0 para remover a identificação.`);
+    if (!await tx.equipment.findUnique({ where: { companyId_id: { companyId, id: equipmentId } }, select: { id: true } })) {
+      return invalid("Selecione um item desta empresa.");
+    }
+    const key = { companyId, employeeId, equipmentId };
+    const before = await tx.unregisteredEquipment.findUnique({ where: { companyId_employeeId_equipmentId: key }, select: { quantity: true } });
+    if ((before?.quantity ?? 0) === quantity) return invalid("Essa quantidade já está registrada.");
+    if (quantity) await tx.unregisteredEquipment.upsert({ where: { companyId_employeeId_equipmentId: key },
+      create: { ...key, quantity, actorId }, update: { quantity, actorId, recordedAt: new Date() } });
+    else await tx.unregisteredEquipment.delete({ where: { companyId_employeeId_equipmentId: key } });
+    await tx.equipmentEvent.create({ data: { companyId, actorId, subjectId: employeeId, kind: "UNREGISTERED_EQUIPMENT_RECORDED",
+      note: JSON.stringify({ equipmentId, before: before?.quantity ?? 0, after: quantity }) } });
   });
 }
 
@@ -858,6 +993,63 @@ export async function closeUnconfirmedReceipt(companyId: string, id: string, _: 
     await tx.equipmentEvent.create({ data: { companyId, actorId, subjectId: id, kind: "RECEIPT_CLOSED_ADMINISTRATIVELY",
       note: JSON.stringify({ reason, employeeId: row.employeeId, quantity: remainingItemQuantity(row) }) } });
   });
+}
+
+/**
+ * Devolução sem troca ou nova entrega. Reduz a quantidade em uso pela entrega original, sem alterar seu registro,
+ * confirmação ou comprovante. Material apto volta ao saldo disponível do lote de origem; indisponível não volta ao estoque.
+ * Contratos encerrados não recebem devoluções, para nenhum perfil.
+ */
+export async function registerIndependentReturn(companyId: string, deliveryId: string, returnId: string, expected: number, _: FormResult, data: FormData) {
+  const result = await mutate(companyId, handlesStock, async (tx, scope, actorId) => {
+    if (await tx.independentReturn.findUnique({ where: { companyId_id: { companyId, id: returnId } }, select: { id: true } })) return;
+    const delivery = await tx.delivery.findFirst({
+      where: { AND: [operationalDeliveryWhere(scope), { id: deliveryId }] },
+      select: { id: true, employeeId: true, equipmentId: true, warehouseId: true, historicalContractId: true, deliveredAt: true,
+        quantity: true, returnedQuantity: true, replacedWithoutReturn: true, conferenceMissing: true,
+        retirement: { select: { deliveryId: true } },
+        stock: { select: { warehouse: { select: { id: true, active: true, unitId: true } } } },
+        historicalContract: { select: { id: true, active: true, unitId: true } },
+        replacementRequests: { where: { status: { in: ["WAITING_CATALOG", "PENDING_APPROVAL", "WAITING_DELIVERY"] } }, select: { id: true }, take: 1 } },
+    });
+    if (!delivery) return invalid("Entrega indisponível no seu escopo.");
+    const contract = delivery.stock?.warehouse ?? delivery.historicalContract;
+    if (contract && !contract.active) return invalid(closedContractReturn);
+    if (delivery.replacementRequests.length) return invalid("Há uma troca em aberto para esta entrega. Conclua ou cancele a troca antes da devolução.");
+    const remaining = remainingItemQuantity(delivery);
+    if (remaining !== expected) return invalid("O registro mudou. Atualize a página e confira a quantidade disponível.");
+    const quantity = count(data, "quantity", Math.max(remaining, 1));
+    if (!remaining || quantity > remaining) return invalid(`A devolução deve ter de 1 a ${remaining} un.`);
+    const returnedAt = parseDay(text(data, "returnedAt"));
+    if (returnedAt > todayInBrazil() || returnedAt < delivery.deliveredAt) return invalid("A data da devolução deve ficar entre a entrega e hoje.");
+    const condition = text(data, "condition");
+    if (condition !== "apto" && condition !== "indisponivel") return invalid("Selecione a condição do material.");
+    // Item retirado de uso pode ser recolhido fisicamente, mas nunca volta ao saldo disponível.
+    if (delivery.retirement && condition === "apto") return invalid("Este item foi retirado de uso. Registre a devolução como indisponível.");
+    const lotId = await deliveryOriginLot(tx, companyId, delivery.warehouseId, delivery.id);
+    const origin = lotId && delivery.warehouseId ? { companyId, warehouseId: delivery.warehouseId, lotId } : null;
+    if (condition === "apto") {
+      if (!origin) return invalid("Não foi possível identificar o lote original desta entrega. Registre como indisponível e trate a entrada no estoque, se for o caso.");
+      const lot = await tx.equipmentLot.findFirst({ where: { companyId, id: origin.lotId, ...availableLotWhere(todayInBrazil()) }, select: { id: true } });
+      if (!lot) return invalid("O lote original está vencido, bloqueado ou o item está inativo. Registre o material como indisponível.");
+    }
+    const updated = await tx.delivery.updateMany({ where: { companyId, id: delivery.id, returnedQuantity: delivery.returnedQuantity },
+      data: { returnedQuantity: { increment: quantity } } });
+    if (updated.count !== 1) return invalid("O registro mudou. Atualize a página e confira a quantidade disponível.");
+    await tx.independentReturn.create({ data: { companyId, id: returnId, deliveryId: delivery.id, actorId, quantity, returnedAt, condition,
+      warehouseId: origin?.warehouseId ?? null, lotId: origin?.lotId ?? null } });
+    if (condition === "apto" && origin) {
+      const credited = await tx.stock.updateMany({ where: { ...origin, quantity: { lte: 2_147_483_647 - quantity } }, data: { quantity: { increment: quantity } } });
+      if (credited.count !== 1) return invalid("Não foi possível devolver essa quantidade ao estoque.");
+      await tx.stockMovement.create({ data: { ...origin, actorId, delta: quantity, returnId } });
+    }
+    await tx.equipmentEvent.create({ data: { companyId, actorId, subjectId: delivery.id, kind: "INDEPENDENT_RETURN_RECORDED", note: JSON.stringify({
+      returnId, employeeId: delivery.employeeId, equipmentId: delivery.equipmentId, contractId: contract?.id ?? null, unitId: contract?.unitId ?? null,
+      lotId: origin?.lotId ?? null, quantity, condition, retired: Boolean(delivery.retirement), returnedAt: returnedAt.toISOString().slice(0, 10), remainingBefore: remaining, remainingAfter: remaining - quantity,
+    }) } });
+  });
+  if (!result.success) return result;
+  return { success: "Devolução registrada." };
 }
 
 export async function confirmReceipt(companyId: string, deliveryId: string, _: FormResult, data: FormData) {

@@ -65,23 +65,74 @@ export async function stockBalances(scope: AccessScope, unitIds: string[] = [], 
   return balances;
 }
 
-export async function stockAlerts(scope: AccessScope, unitId = "") {
-  const [balances, settings] = await Promise.all([
-    stockBalances(scope, unitId ? [unitId] : []),
-    db.stockMinimum.findMany({
-      where: { companyId: scope.companyId, unit: { ...unitsWhere(scope), active: true, ...(unitId && { AND: [{ id: unitId }] }) }, equipment: { active: true } },
-      select: { unitId: true, equipmentId: true, quantity: true,
-        unit: { select: { name: true } }, equipment: { select: { name: true } } },
-    }),
+export type MinimumSource = "contrato" | "unidade" | "padrao";
+export const minimumSourceLabels: Record<MinimumSource, string> = {
+  contrato: "mínimo do contrato",
+  unidade: "mínimo geral do item na unidade",
+  padrao: `padrão de ${defaultStockMinimum} un.`,
+};
+
+/** Mínimo efetivo: específico do contrato, depois o geral do item na unidade, depois o padrão do sistema. */
+export function effectiveMinimum(contract: number | undefined, unit: number | undefined) {
+  if (contract !== undefined) return { minimum: contract, source: "contrato" as const };
+  if (unit !== undefined) return { minimum: unit, source: "unidade" as const };
+  return { minimum: defaultStockMinimum, source: "padrao" as const };
+}
+
+/** Situação do saldo disponível frente ao mínimo efetivo. */
+export const stockSituation = (available: number, minimum: number) => available === 0 ? "zerado" : available < minimum ? "baixo" : "normal";
+
+/**
+ * Alertas de estoque por contrato e item. O saldo considera apenas lotes liberados e dentro da validade.
+ * Cada combinação de contrato e item gera no máximo um alerta.
+ */
+export async function stockAlerts(scope: AccessScope, unitId = "", contractId = "") {
+  const today = todayInBrazil();
+  const { companyId } = scope;
+  const contracts = await db.warehouse.findMany({
+    where: { companyId, ...contractStockWhere(scope), active: true, ...(contractId && { AND: [{ id: contractId }] }),
+      unit: { ...unitsWhere(scope), active: true, ...(unitId && { AND: [{ id: unitId }] }) } },
+    select: { id: true, unitId: true, name: true, contractNumber: true, unit: { select: { name: true } } },
+  });
+  if (!contracts.length) return [];
+  const ids = contracts.map(({ id }) => id);
+  const [stocks, unitSettings, contractSettings] = await Promise.all([
+    db.stock.findMany({ where: { companyId, warehouseId: { in: ids }, lot: { equipment: { active: true } } },
+      select: { warehouseId: true, quantity: true, lot: { select: { expiresAt: true, blocked: true, equipment: { select: { id: true, name: true } } } } } }),
+    db.stockMinimum.findMany({ where: { companyId, unitId: { in: [...new Set(contracts.map(({ unitId }) => unitId))] }, equipment: { active: true } },
+      select: { unitId: true, equipmentId: true, quantity: true, equipment: { select: { name: true } } } }),
+    db.contractStockMinimum.findMany({ where: { companyId, warehouseId: { in: ids }, equipment: { active: true } },
+      select: { warehouseId: true, equipmentId: true, quantity: true, equipment: { select: { name: true } } } }),
   ]);
-  const thresholds = new Map<string, number>();
-  for (const row of settings) {
-    const key = stockKey(row.unitId, row.equipmentId);
-    thresholds.set(key, row.quantity);
-    if (scope.role !== "SUPERVISOR" && !balances.has(key)) balances.set(key, { unit: row.unit.name, equipment: row.equipment.name, quantity: 0, largestWarehouse: 0 });
+  const byId = new Map(contracts.map((contract) => [contract.id, contract]));
+  const rows = new Map<string, { warehouseId: string; unitId: string; equipmentId: string; equipment: string; quantity: number }>();
+  const entry = (warehouseId: string, equipmentId: string, equipment: string, unitId = byId.get(warehouseId)!.unitId) => {
+    const key = warehouseId ? contractBalanceKey(warehouseId, equipmentId) : stockKey(unitId, equipmentId);
+    const row = rows.get(key) ?? { warehouseId, unitId, equipmentId, equipment, quantity: 0 };
+    rows.set(key, row);
+    return row;
+  };
+  for (const row of stocks) {
+    const balance = entry(row.warehouseId, row.lot.equipment.id, row.lot.equipment.name);
+    if (!row.lot.blocked && (!row.lot.expiresAt || row.lot.expiresAt >= today)) balance.quantity += row.quantity;
   }
-  return [...balances.entries()].map(([key, row]) => [key, { ...row, minimum: thresholds.get(key) ?? defaultStockMinimum }] as const)
-    .filter(([, row]) => row.quantity <= row.minimum)
+  for (const row of contractSettings) entry(row.warehouseId, row.equipmentId, row.equipment.name);
+  // O mínimo geral só gera alerta nos contratos que têm ou já tiveram posição do item (ou mínimo próprio).
+  // Sem nenhum contrato com o item, a unidade recebe um único alerta, em vez de um por contrato.
+  const withItem = new Set([...rows.values()].map((row) => stockKey(row.unitId, row.equipmentId)));
+  for (const row of unitSettings) {
+    if (!contractId && !withItem.has(stockKey(row.unitId, row.equipmentId))) entry("", row.equipmentId, row.equipment.name, row.unitId);
+  }
+  const unitNames = new Map(contracts.map((contract) => [contract.unitId, contract.unit.name]));
+  const unitMinimum = new Map(unitSettings.map((row) => [stockKey(row.unitId, row.equipmentId), row.quantity]));
+  const contractMinimum = new Map(contractSettings.map((row) => [contractBalanceKey(row.warehouseId, row.equipmentId), row.quantity]));
+  return [...rows].map(([key, row]) => {
+    const contract = byId.get(row.warehouseId);
+    const { minimum, source } = effectiveMinimum(contractMinimum.get(key), unitMinimum.get(stockKey(row.unitId, row.equipmentId)));
+    return [key, { ...row, minimum, source, unit: contract ? `${contract.unit.name} · ${contract.contractNumber ?? `${contract.name} · Contrato não informado`}` :
+      `${unitNames.get(row.unitId)} · Nenhum contrato com o item`,
+      largestWarehouse: row.quantity }] as const;
+  }).filter(([, row]) => stockSituation(row.quantity, row.minimum) !== "normal")
     .sort(([, a], [, b]) => a.quantity - b.quantity || a.equipment.localeCompare(b.equipment, "pt-BR") || a.unit.localeCompare(b.unit, "pt-BR"));
 }
 

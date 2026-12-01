@@ -11,6 +11,17 @@ export function ReportTypeSelect({ selected, options, individual }: {
   </select></div>;
 }
 
+export function DashboardUnitSelect({ units, selected }: { units: { id: string; name: string }[]; selected: string }) {
+  return <div className="unit-filter">
+    <label htmlFor="dashboard-unit">Unidade</label>
+    <select id="dashboard-unit" name="unidade" defaultValue={selected} onChange={({ currentTarget }) => currentTarget.form?.requestSubmit()}>
+      <option value="">Todas as unidades</option>
+      {units.map((unit) => <option key={unit.id} value={unit.id}>{unit.name}</option>)}
+    </select>
+    <noscript><button className="button" type="submit">Aplicar</button></noscript>
+  </div>;
+}
+
 export function PrintReportActions() {
   return <div className="operation-actions">
     <button className="button" type="button" onClick={() => window.print()}>Imprimir ficha</button>

@@ -6,12 +6,14 @@ import { AccessScopeFields } from "@/components/access-scope-fields";
 import { ActionForm } from "@/components/action-form";
 import { Catalog, Deliveries, ExpectedItems, Inventory, Requests, Rules } from "@/components/equipment-pages";
 import { EmployeeContractFields } from "@/components/employee-contract-fields";
+import { EquipmentConference } from "@/components/equipment-conference";
 import { Alerts, Dashboard, Reports } from "@/components/reporting-pages";
 import { RowActions } from "@/components/row-actions";
 import { TeamOverview } from "@/components/team-overview";
 import { PageHeading as Heading } from "@/components/ui/page-heading";
 import { sections, Workspace, type Section } from "@/components/workspace";
 import { canAdminister, requireScope, type AccessScope } from "@/lib/auth";
+import { canCheckEquipment } from "@/lib/equipment-access";
 import { db } from "@/lib/db";
 import { canAddEmployees, canGrantSupervisorAccess, contractIdentity, contractStockWhere, employeeContractsWhere, employeeContractLinksSelect, employeeHasDependencies, employeeRemovalSelect, employeesWhere, managedContracts, unitsWhere } from "@/lib/directory";
 import { companyBrands, employeeCompanyName, isCompany, roles } from "@/lib/organization";
@@ -102,6 +104,7 @@ async function Employees({ scope, edit, supervisorAccess, query, status, filters
   const team = scope.role === "MANAGER" || scope.role === "SUPERVISOR";
   const title = scope.role === "EMPLOYEE" ? "Meu cadastro" : scope.role === "SUPERVISOR" ? "Minha equipe" : team ? "Equipe" : "Colaboradores";
   const remove = typeof filters.apagar === "string" ? filters.apagar : "";
+  if (typeof filters.conferir === "string" && filters.conferir) return <EquipmentConference scope={scope} employeeId={filters.conferir} />;
   if (remove) {
     if (!admin) notFound();
     const person = await db.employee.findUnique({
@@ -151,6 +154,8 @@ async function Employees({ scope, edit, supervisorAccess, query, status, filters
                   } />
                   {contract.contractNumber ?? "Contrato sem número"} · {contract.unit.name}
                 </label>)}
+                {person.scope?.role === "SUPERVISOR" && <small>Sem contratos marcados, a pessoa passa a Colaborador nesta empresa. Se ela não tiver
+                  contrato ativo como colaboradora, o acesso nesta empresa fica desativado. Outras empresas não são alteradas.</small>}
               </fieldset>
               {!person.scope && <div className="form-grid">
                 <label className="field">E-mail de acesso<input name="email" type="email" maxLength={254} autoComplete="off" required /></label>
@@ -166,7 +171,7 @@ async function Employees({ scope, edit, supervisorAccess, query, status, filters
   }
   if (edit) {
     if (!(edit === "novo" ? canCreate : admin)) notFound();
-    const [current, units, contracts] = await Promise.all([
+    const [current, units, contracts, openRequests] = await Promise.all([
       edit === "novo" ? null : db.employee.findUnique({ where: { companyId_id: { companyId, id: edit } }, include: { contractLinks: true } }),
       db.unit.findMany({ where: unitsWhere(scope), orderBy: { name: "asc" } }),
       db.warehouse.findMany({
@@ -177,6 +182,8 @@ async function Employees({ scope, edit, supervisorAccess, query, status, filters
         ] },
         select: { id: true, unitId: true, contractNumber: true }, orderBy: { contractNumber: "asc" },
       }),
+      edit === "novo" ? [] : db.equipmentRequest.groupBy({ by: ["contractId"], _count: true,
+        where: { companyId, employeeId: edit, status: { in: ["WAITING_CATALOG", "PENDING_APPROVAL", "WAITING_DELIVERY"] } } }),
     ]);
     const soleManaged = scope.role === "SUPERVISOR" && contracts.length === 1 ? contracts[0] : undefined;
     if (edit !== "novo" && !current) notFound();
@@ -197,7 +204,11 @@ async function Employees({ scope, edit, supervisorAccess, query, status, filters
                 </div>
                 <EmployeeContractFields units={units} contracts={contracts} initialUnit={current?.unitId ?? soleManaged?.unitId ?? ""}
                   initialContract={current?.contractId ?? soleManaged?.id ?? ""} fixedContract={Boolean(soleManaged)}
-                  links={admin ? current?.contractLinks ?? [] : undefined} />
+                  links={admin ? current?.contractLinks ?? [] : undefined}
+                  openRequests={openRequests.reduce<Record<string, number>>((all, { contractId, _count }) => {
+                    const key = contractId ?? current?.contractId ?? "";
+                    return key ? { ...all, [key]: (all[key] ?? 0) + _count } : all;
+                  }, {})} />
                 <TextField name="jobTitle" label="Função" value={current?.jobTitle} />
               </div>
               <ActiveField active={current?.active} />
@@ -207,10 +218,16 @@ async function Employees({ scope, edit, supervisorAccess, query, status, filters
       </>
     );
   }
+  const contractFilter = !team && typeof filters.contrato === "string" ? filters.contrato.slice(0, 120) : "";
+  const unitFilter = !team && typeof filters.unidade === "string" ? filters.unidade.slice(0, 120) : "";
   const people = await db.employee.findMany({
     where: {
       ...employeesWhere(scope),
       ...(!team && status ? { active: status === "ativo" } : {}),
+      AND: [
+        ...(unitFilter ? [{ unitId: unitFilter }] : []),
+        ...(contractFilter ? [{ OR: [{ contractId: contractFilter }, { contractLinks: { some: { warehouseId: contractFilter } } }] }] : []),
+      ],
       ...(!team && query ? { OR: [
         { name: { contains: query, mode: "insensitive" } },
         { registration: { contains: query, mode: "insensitive" } },
@@ -226,12 +243,16 @@ async function Employees({ scope, edit, supervisorAccess, query, status, filters
     <>
       <Heading title={title} description={team ? undefined : scope.company.name}
         action={canCreate && <NewLink base={base}>Novo colaborador</NewLink>} />
+      {admin && typeof filters.cancelados === "string" && /^\d+$/.test(filters.cancelados) && Number(filters.cancelados) > 0 &&
+        <p className="feedback success operation-feedback" role="status">{filters.resultado === "desativado" ? "Desligamento registrado." : "Contrato atualizado."} {Number(filters.cancelados) === 1 ?
+          "1 solicitação anterior foi cancelada." : `${filters.cancelados} solicitações anteriores foram canceladas.`}</p>}
       {admin && (filters.resultado === "apagado" || filters.resultado === "desativado") &&
         <p className="feedback success operation-feedback" role="status">
           {filters.resultado === "apagado" ? "Colaborador apagado." : "Colaborador desativado."}
         </p>}
       {scope.role !== "EMPLOYEE" && !team && (
         <form className="filters" action={base}>
+          {contractFilter && <input type="hidden" name="contrato" value={contractFilter} />}
           <label className="field">Nome, matrícula ou empresa<input name="q" type="search" maxLength={80} defaultValue={query} /></label>
           <label className="field">Situação<select name="status" defaultValue={status}>
             <option value="">Todas</option><option value="ativo">Ativo</option><option value="inativo">Inativo</option>
@@ -251,6 +272,8 @@ async function Employees({ scope, edit, supervisorAccess, query, status, filters
             <RowActions id={`employee-actions-${person.id}`} label={`Ações de ${person.name}`}>
               <Link className="text-action" href={`/${companyId}/entregas?q=${encodeURIComponent(person.registration)}`}>Ver histórico</Link>
               <Link className="text-action" href={`/${companyId}/relatorios?tipo=ficha&colaborador=${encodeURIComponent(person.id)}`}>Abrir ficha individual</Link>
+              {person.active && canCheckEquipment(scope) && <Link className="text-action" aria-label={`Conferir EPIs de ${person.name}`}
+                href={`${base}?conferir=${encodeURIComponent(person.id)}`}>Conferir EPIs</Link>}
               <EditLink base={base} id={person.id} label={person.name} />
               <Link className="text-action" aria-label={`Configurar acesso de ${person.name}`}
                 href={`/${companyId}/usuarios?${person.scope ? `edit=${encodeURIComponent(person.scope.userId)}` :
@@ -416,7 +439,7 @@ export default async function CompanyPage({ params, searchParams }: {
   const contract = search.contrato ?? (section === "estoque" ? search.almoxarifado : undefined);
   const contractId = (team || section === "estoque") && typeof contract === "string" ? contract : undefined;
   const content = {
-    dashboard: <Dashboard scope={scope} />,
+    dashboard: <Dashboard scope={scope} unitId={typeof search.unidade === "string" ? search.unidade : ""} />,
     unidades: <Units scope={scope} edit={edit} />,
     colaboradores: <Employees scope={scope} edit={edit} query={query} status={status} viewerId={viewer.id}
       supervisorAccess={typeof search.encarregado === "string" ? search.encarregado : ""} filters={search} />,
@@ -426,7 +449,7 @@ export default async function CompanyPage({ params, searchParams }: {
       employeeId={typeof search.colaborador === "string" ? search.colaborador : ""} />,
     empresa: <Company scope={scope} />,
     epis: <Catalog scope={scope} edit={edit} />,
-    contratos: <Inventory scope={scope} viewerId={viewer.id} operation="" contractsOnly />,
+    contratos: <Inventory scope={scope} viewerId={viewer.id} operation="" contractsOnly feedback={search.reativado === "1" ? "Contrato reativado." : ""} />,
     estoque: <Inventory scope={scope} viewerId={viewer.id} query={search} operation={typeof search.acao === "string" ? search.acao : ""} registered={search.entrada === "1"}
       lotId={typeof search.lote === "string" ? search.lote : ""} feedback={search.encerrado === "1" ? "Contrato encerrado." : search.alterado === "1" ? "Quantidade ajustada." : ""}
       warehouseId={typeof search.contrato === "string" ? search.contrato : typeof search.almoxarifado === "string" ? search.almoxarifado : ""} />,
@@ -437,7 +460,9 @@ export default async function CompanyPage({ params, searchParams }: {
       requestId={typeof search.solicitacao === "string" ? search.solicitacao : ""}
       registered={typeof search.registrada === "string" && ["ficha", "1", "editada", "apagada"].includes(search.registrada) ? search.registrada : ""} />,
     solicitacoes: <Requests scope={scope} edit={edit} status={typeof search.status === "string" ? search.status : ""}
-      queue={typeof search.fila === "string" ? search.fila : ""} sent={search.enviada === "1"} />,
+      queue={typeof search.fila === "string" ? search.fila : ""} sent={search.enviada === "1"}
+      contract={typeof search.contrato === "string" ? search.contrato.slice(0, 120) : ""}
+      unit={typeof search.unidade === "string" ? search.unidade.slice(0, 120) : ""} />,
     "meus-epis": <Deliveries scope={scope} create={false} requestId="" registered="" personal retired={search.retirado === "1"} />,
     "minhas-solicitacoes": <Requests scope={scope} edit={edit} status={typeof search.status === "string" ? search.status : ""}
       sent={search.enviada === "1"} personal />,

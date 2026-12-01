@@ -10,6 +10,8 @@ export const handlesStock = (scope: AccessScope) => canAdminister(scope) || scop
 export const hasPersonalEquipment = (scope: AccessScope) => scope.employee?.active === true;
 export const canSetStockMinimum = (scope: AccessScope) => canAdminister(scope) || scope.role === "MANAGER";
 export const canCloseReceipt = canSetStockMinimum;
+/** Mínimo por contrato: administrador na empresa, gestor nas unidades e R.O. nos contratos atribuídos. O operador consulta. */
+export const canSetContractMinimum = (scope: AccessScope) => canSetStockMinimum(scope) || (scope.role === "SUPERVISOR" && handlesStock(scope));
 export const canCheckEquipment = (scope: AccessScope) => canCloseReceipt(scope) || (scope.role === "SUPERVISOR" && handlesStock(scope));
 
 export function ownEmployeeId(scope: AccessScope) {
@@ -49,9 +51,14 @@ export const deliveriesAwaitingReceipt = {
   warehouseId: { not: null }, receipt: null, receiptClosureReason: null, retirement: null, returnedQuantity: { lt: db.delivery.fields.quantity },
 } satisfies Prisma.DeliveryWhereInput;
 
-export const deliveriesAwaitingConference = {
-  trackedUsage: false, conferenceRevision: 0, retirement: null, receiptClosureReason: null,
+/** Entregas anteriores (fichas e entregas sem acompanhamento) que podem passar pela conferência inicial. */
+export const conferenceSourceWhere = {
+  trackedUsage: false, voidedAt: null, retirement: null, receiptClosureReason: null,
   returnedQuantity: { lt: db.delivery.fields.quantity }, OR: [{ warehouseId: null }, { receipt: { isNot: null } }],
+} satisfies Prisma.DeliveryWhereInput;
+
+export const deliveriesAwaitingConference = {
+  ...conferenceSourceWhere, conferenceRevision: 0, employee: { active: true },
 } satisfies Prisma.DeliveryWhereInput;
 
 export async function conferenceQueue(scope: Prisma.DeliveryWhereInput) {
@@ -75,10 +82,12 @@ export async function pendingReceiptWhere(scope: Prisma.DeliveryWhereInput): Pro
 
 export function deliveryCorrectionFields(delivery: {
   warehouseId: string | null; requestId: string | null; retirement: object | null; proof: object | null;
-  conferenceRevision?: number; receiptClosureReason?: string | null;
+  conferenceRevision?: number; receiptClosureReason?: string | null; returnedQuantity: number; replacedWithoutReturn: number;
   _count: { replacementRequests: number };
 }) {
-  const linked = Boolean(delivery.requestId || delivery.retirement || delivery._count.replacementRequests || delivery.conferenceRevision || delivery.receiptClosureReason);
+  // Devoluções e substituições já apontam para esta entrega: trocar pessoa, item ou quantidade quebraria o vínculo.
+  const linked = Boolean(delivery.requestId || delivery.retirement || delivery._count.replacementRequests || delivery.conferenceRevision ||
+    delivery.receiptClosureReason || delivery.returnedQuantity || delivery.replacedWithoutReturn);
   return { quantity: !linked, assignment: !linked && !delivery.warehouseId && !delivery.proof };
 }
 

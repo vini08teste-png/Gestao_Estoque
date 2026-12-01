@@ -157,20 +157,22 @@ async function deliveredItems(scope: AccessScope, filters: Filters, kind: Report
     ] },
     select: {
       id: true, deliveredAt: true, quantity: true, returnedQuantity: true, contractNumber: true,
-      receiptClosureReason: true,
+      receiptClosureReason: true, conferenceAt: true, conferenceMissing: true, trackedUsage: true,
       employee: { select: { name: true, registration: true, unit: { select: { name: true } } } },
       equipment: { select: { name: true, certificate: true } },
       stock: { select: { warehouse: { select: { contractNumber: true, unit: { select: { name: true } } } } } },
       historicalContract: { select: { unit: { select: { name: true } } } },
       receipt: { select: { historical: true, verificationCode: true, confirmedAt: true } },
       returns: { select: { returnedAt: true }, orderBy: { returnedAt: "asc" } },
+      independentReturns: { select: { returnedAt: true, quantity: true }, orderBy: { returnedAt: "asc" } },
     },
     orderBy: [{ deliveredAt: "desc" }, { id: "desc" }],
   });
 }
 
 function deliveryCells(row: Awaited<ReturnType<typeof deliveredItems>>[number]) {
-  const dates = [...new Set(row.returns.map(({ returnedAt }) => formatDay(returnedAt)))];
+  const dates = [...new Set([...row.returns, ...row.independentReturns].sort((a, b) => a.returnedAt.getTime() - b.returnedAt.getTime())
+    .map(({ returnedAt }) => formatDay(returnedAt)))];
   const contractNumber = row.contractNumber ?? row.stock?.warehouse.contractNumber ?? "";
   return [row.quantity, "", row.equipment.name, row.equipment.certificate ?? "", contractNumber, formatDay(row.deliveredAt), dates.join("\n")] as const;
 }
@@ -186,7 +188,9 @@ export async function individualReportRows(scope: AccessScope, filters: Filters,
     } : "";
     const receipt = row.receipt ? row.receipt.historical ? "Registro anterior" : formatDay(brazilDay(row.receipt.confirmedAt)) :
       row.receiptClosureReason ? administrativelyClosedReceipt : row.stock ? "Aguardando confirmação" : "";
-    return [quantity, measure, item, ca, contract, delivery, signature, returned, "", receipt];
+    const conference = row.conferenceAt && !row.trackedUsage ? ` · Conferido em ${formatDay(brazilDay(row.conferenceAt))}` +
+      (row.conferenceMissing ? ` (${row.conferenceMissing} não localizada(s))` : "") : "";
+    return [quantity, measure, item, ca, contract, delivery, signature, returned, "", receipt + conference];
   }) };
 }
 
@@ -212,7 +216,7 @@ export async function reportRows(scope: AccessScope, kind: ReportKind, filters: 
     columns: ["Colaborador", ...deliveryReportColumns, "Empresa", "Unidade", "Recebimento"],
     rows: deliveries.map((row) => [
       row.employee, ...deliveryCells(row), company, row.stock?.warehouse.unit.name ?? row.historicalContract?.unit.name ?? row.employee.unit.name,
-      row.receiptClosureReason ? administrativelyClosedReceipt : row.returnedQuantity === row.quantity ? "Devolvido para descarte" :
+      row.receiptClosureReason ? administrativelyClosedReceipt : row.returnedQuantity === row.quantity ? row.independentReturns.length ? "Devolvido" : "Devolvido para descarte" :
         row.receipt?.historical ? historicalReceiptLabel : row.receipt ? "Confirmado" :
           !row.stock ? "Entrega anterior" : "Aguardando confirmação",
     ]),
