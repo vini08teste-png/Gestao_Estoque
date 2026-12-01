@@ -341,3 +341,48 @@ test("todo EPI novo pertence a um contrato e os registros antigos sem contrato c
     expect((await db.equipmentRequest.findUniqueOrThrow({ where: { companyId_id: { companyId, id: legacyRequest.id } } })).status).toBe("WAITING_DELIVERY");
   } finally { await db.$disconnect(); }
 });
+
+test("conferência rápida registra todas as pendentes na quantidade máxima, só para o administrador", async ({ page }) => {
+  test.setTimeout(90_000);
+  const db = testDb();
+  try {
+    const s = await seedScenario(db);
+    const admin = await createAdmin(db, companyId, s.tag);
+    const paper = (equipmentId: string, quantity: number, returnedQuantity = 0) => db.delivery.create({ data: { companyId, id: randomUUID(),
+      employeeId: s.worker.id, equipmentId, actorId: s.operator.id, quantity, returnedQuantity, trackedUsage: false,
+      historicalContractId: s.warehouse.id, deliveredAt: plusDays(todayInBrazil(), -60), receipt: { create: { actorId: s.operator.id, historical: true } } } });
+    const first = await paper(s.uniform.item.id, 3, 1);
+    const withTrade = await paper(s.scarce.item.id, 1);
+    await db.equipmentRequest.create({ data: { companyId, id: randomUUID(), employeeId: s.worker.id, unitId: s.unit.id, contractId: s.warehouse.id,
+      equipmentId: s.scarce.item.id, quantity: 1, reason: "Troca aberta", status: "WAITING_DELIVERY", replacementForId: withTrade.id } });
+
+    await login(page, s.manager);
+    await page.goto("/tsa/colaboradores");
+    await expect(page.getByRole("region", { name: "Conferência rápida" })).toHaveCount(0);
+    await logout(page);
+
+    await login(page, admin);
+    await page.goto("/tsa/colaboradores");
+    const panel = page.getByRole("region", { name: "Conferência rápida" });
+    await expect(panel).toContainText("em posse");
+    // A lista muda antes da confirmação: nada é registrado.
+    const late = await paper(s.hidden.item.id, 1);
+    await panel.getByRole("button", { name: /Conferir tudo/ }).click();
+    await expect(panel.getByRole("alert")).toContainText("A lista mudou");
+    expect((await db.delivery.findUniqueOrThrow({ where: { companyId_id: { companyId, id: first.id } } })).conferenceRevision).toBe(0);
+
+    await page.reload();
+    await panel.getByRole("button", { name: /Conferir tudo/ }).click();
+    await expect(page).toHaveURL(/conferidas=\d+/);
+    await expect(panel.getByRole("status")).toContainText("com a quantidade máxima");
+    for (const id of [first.id, late.id]) {
+      expect(await db.delivery.findUniqueOrThrow({ where: { companyId_id: { companyId, id } } })).toMatchObject({ conferenceRevision: 1, conferenceMissing: 0 });
+    }
+    expect((await db.delivery.findUniqueOrThrow({ where: { companyId_id: { companyId, id: withTrade.id } } })).conferenceRevision).toBe(0);
+    const event = await db.equipmentEvent.findFirstOrThrow({ where: { companyId, subjectId: first.id, kind: "EQUIPMENT_CHECKED" } });
+    expect(event.actorId).toBe(admin.id);
+    expect(JSON.parse(event.note!)).toMatchObject({ batch: true, eligible: 2, after: { located: 2, missing: 0 } });
+    await page.goto(`/tsa/colaboradores?conferir=${s.worker.id}`);
+    await expect(page.getByText("Confirmado em posse").first()).toBeVisible();
+  } finally { await db.$disconnect(); }
+});

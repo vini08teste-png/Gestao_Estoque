@@ -15,6 +15,7 @@ import { canCheckEquipment, canCloseReceipt, canSetContractMinimum, canSetStockM
 import { allocateConference, brazilDay, jobTitleKey, receiptClosureReasons, remainingItemQuantity, retirementLabels, todayInBrazil, unregisteredLimit } from "@/lib/equipment";
 import { conferenceGroups, conferenceOrder, conferenceRowSelect, conferenceWhere } from "@/lib/equipment-check";
 import { closedContractReturn, deliveryOriginLot } from "@/lib/delivery-returns";
+import { pendingConferences, pendingConferenceToken } from "@/lib/bulk-conference";
 import { isTreatmentGroup, treatmentGroups, treatmentToken, treatmentWhere } from "@/lib/request-treatment";
 import { text, type FormResult } from "@/lib/forms";
 import { finishSave } from "@/lib/form-navigation";
@@ -939,6 +940,39 @@ async function checkableEmployee(tx: Prisma.TransactionClient, scope: AccessScop
  * Conferência inicial de um item: registra quantas unidades das entregas anteriores continuam com o colaborador.
  * Não altera estoque, entregas originais, confirmações ou comprovantes. A falta é atribuída às entregas mais antigas.
  */
+/**
+ * CONFERÊNCIA RÁPIDA (TEMPORÁRIA): registra todas as conferências pendentes do escopo com a quantidade máxima
+ * (todas as unidades em posse). Só o administrador. Não altera entregas já conferidas nem movimenta estoque.
+ * Remover junto com lib/bulk-conference.ts e components/bulk-conference.tsx.
+ */
+export async function confirmAllConferences(companyId: string, token: string, expected: number, _: FormResult) {
+  let total = 0;
+  const result = await mutate(companyId, canAdminister, async (tx, scope, actorId) => {
+    const rows = await pendingConferences(tx, scope);
+    if (!rows.length) return invalid("Não há conferências pendentes.");
+    if (rows.length !== expected || pendingConferenceToken(rows) !== token) return invalid("A lista mudou. Revise a quantidade e confirme novamente.");
+    const checkedAt = new Date();
+    for (const row of rows) {
+      const updated = await tx.delivery.updateMany({ where: { companyId, id: row.id, conferenceRevision: 0, conferenceMissing: row.conferenceMissing },
+        data: { conferenceRevision: { increment: 1 }, conferenceMissing: 0, conferenceAt: checkedAt } });
+      if (updated.count !== 1) return invalid("A lista mudou. Revise a quantidade e confirme novamente.");
+    }
+    for (const [key, group] of Map.groupBy(rows, (row) => `${row.employeeId}|${row.equipmentId}`)) {
+      const [employeeId, equipmentId] = key.split("|");
+      const eligible = group.reduce((sum, row) => sum + row.eligible, 0);
+      await tx.equipmentEvent.create({ data: { companyId, actorId, subjectId: employeeId, kind: "EQUIPMENT_CHECKED", occurredAt: checkedAt,
+        note: JSON.stringify({ employeeId, equipmentId, eligible, before: null, after: { located: eligible, notLocated: 0 }, batch: true,
+          deliveries: group.map((row) => ({ deliveryId: row.id, eligible: row.eligible, before: null, located: row.eligible, missing: 0 })) }) } });
+    }
+    await tx.equipmentEvent.createMany({ data: rows.map((row) => ({ companyId, actorId, subjectId: row.id, kind: "EQUIPMENT_CHECKED", occurredAt: checkedAt,
+      note: JSON.stringify({ employeeId: row.employeeId, equipmentId: row.equipmentId, eligible: row.eligible, before: null,
+        after: { located: row.eligible, missing: 0 }, batch: true }) })) });
+    total = rows.length;
+  });
+  if (!result.success) return result;
+  redirect(`/${companyId}/colaboradores?conferidas=${total}`);
+}
+
 export async function checkEmployeeEquipment(companyId: string, employeeId: string, equipmentId: string, token: string, _: FormResult, data: FormData) {
   return mutate(companyId, canCheckEquipment, async (tx, scope, actorId) => {
     await checkableEmployee(tx, scope, employeeId);
