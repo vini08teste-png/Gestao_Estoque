@@ -55,7 +55,7 @@ Para usar o Chrome instalado, defina `$env:PLAYWRIGHT_CHANNEL = 'chrome'`. A su�
 ## Publicar no Vercel
 
 1. Use o repositório GitHub do projeto e a branch `main`. No Vercel, selecione **Next.js** e a raiz `./`. O build padrão usa `npm run build`.
-2. Conecte o PostgreSQL do Neon ao projeto. Confirme que `DATABASE_URL` está disponível como segredo no ambiente **Production**. Deixe `LOCAL_HTTP` sem configuração em produção. Use banco separado para testar antes de liberar uma alteração.
+2. Defina `RECEIPT_SEAL_SECRET` (32+ caracteres aleatórios) em **Production** para o aceite eletrônico; não troque a chave depois de haver aceites. Conecte o PostgreSQL do Neon ao projeto. Confirme que `DATABASE_URL` está disponível como segredo no ambiente **Production**. Deixe `LOCAL_HTTP` sem configuração em produção. Use banco separado para testar antes de liberar uma alteração.
 3. O build **não** aplica migrações por padrão. A migração é um passo consciente:
    - Faça backup ou crie uma branch do Neon a partir da produção e ensaie `npm run db:migrate` nela.
    - Depois, aplique na produção de uma destas formas: execute `npm run db:migrate` com a conexão oficial em um ambiente seguro, **ou** defina `RUN_DB_MIGRATIONS=true` no ambiente **Production** do Vercel apenas para o deploy que deve migrar e remova a variável em seguida.

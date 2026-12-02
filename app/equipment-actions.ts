@@ -2,6 +2,7 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
+import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { Prisma } from "@/generated/prisma/client";
 import type { ItemCategory, RetirementReason } from "@/generated/prisma/enums";
@@ -20,7 +21,7 @@ import { text, type FormResult } from "@/lib/forms";
 import { finishSave } from "@/lib/form-navigation";
 import { planHistoryImport, readHistoryImport, type HistoryImportResult } from "@/lib/history-import";
 import { contractNumberLabel } from "@/lib/organization";
-import { receiptHash, receiptPreview, receiptTerm } from "@/lib/receipt-signature";
+import { acceptanceCode, activeReceiptTerm, receiptHash, receiptPreview, receiptSeal, sealAvailable, type SignedReceipt } from "@/lib/receipt-signature";
 import { availableLotWhere } from "@/lib/stock-availability";
 
 class InputError extends Error {}
@@ -1080,34 +1081,59 @@ export async function registerIndependentReturn(companyId: string, deliveryId: s
 }
 
 export async function confirmReceipt(companyId: string, deliveryId: string, _: FormResult, data: FormData) {
+  return confirmReceipts(companyId, [deliveryId], _, data);
+}
+
+/**
+ * Confirmação de recebimento pelo próprio colaborador, de uma ou várias entregas.
+ * Com termo vigente, gera um único aceite eletrônico: conteúdo exibido, hash, selo HMAC do servidor, código curto, IP e navegador.
+ * Sem termo, registra a confirmação simples. O conteúdo aceito precisa ser exatamente o exibido (impressão digital do formulário).
+ */
+export async function confirmReceipts(companyId: string, deliveryIds: string[], _: FormResult, data: FormData) {
+  const ids = [...new Set(deliveryIds)].slice(0, 200);
+  const request = await headers();
+  const ipAddress = (request.get("x-forwarded-for")?.split(",")[0] ?? request.get("x-real-ip") ?? "").trim().slice(0, 64) || null;
+  const userAgent = request.get("user-agent")?.slice(0, 300) || null;
   return mutate(companyId, hasPersonalEquipment, async (tx, scope, actorId) => {
-    const delivery = await tx.delivery.findUnique({
-      where: { companyId_id: { companyId, id: deliveryId }, employeeId: ownEmployeeId(scope), voidedAt: null },
+    const deliveries = await tx.delivery.findMany({
+      where: { companyId, id: { in: ids }, employeeId: ownEmployeeId(scope), voidedAt: null },
       select: { id: true, deliveredAt: true, warehouseId: true, retirement: { select: { deliveryId: true } },
         receipt: { select: { deliveryId: true } }, receiptClosureReason: true, quantity: true, returnedQuantity: true, replacedWithoutReturn: true,
         employee: { select: { id: true, name: true, registration: true } },
         equipment: { select: { id: true, name: true, certificate: true } },
       },
+      orderBy: [{ deliveredAt: "asc" }, { id: "asc" }],
     });
-    if (!delivery) return invalid("Esta entrega não está no seu histórico pessoal.");
-    if (delivery.receipt) return;
-    if (!delivery.warehouseId || delivery.retirement || delivery.receiptClosureReason || !remainingItemQuantity(delivery)) {
+    if (deliveries.length !== ids.length) return invalid("Esta entrega não está no seu histórico pessoal.");
+    const pending = deliveries.filter((delivery) => !delivery.receipt);
+    if (!pending.length) return;
+    if (pending.length !== deliveries.length) return invalid("Uma das entregas já foi confirmada. Atualize a página.");
+    if (pending.some((delivery) => !delivery.warehouseId || delivery.retirement || delivery.receiptClosureReason || !remainingItemQuantity(delivery))) {
       return invalid("Esta entrega não aguarda confirmação de recebimento.");
     }
     const confirmedAt = new Date();
-    const term = receiptTerm(companyId);
-    if (!term && data.has("receiptPreview")) return invalid("O termo está indisponível. Atualize a página.");
-    const preview = term && receiptPreview(companyId, term, delivery);
-    if (preview && (data.get("acceptReceipt") !== "on" || data.get("receiptPreview") !== receiptHash(JSON.stringify(preview)))) {
-      return invalid("Aceite o termo apresentado. Se os dados da entrega mudaram, atualize a página e confira os itens.");
+    const term = await activeReceiptTerm(tx, companyId);
+    if (!term && data.has("receiptPreview")) return invalid("O termo foi alterado. Atualize a página.");
+    let acceptanceId: string | null = null;
+    if (term) {
+      const preview = receiptPreview(companyId, term, pending[0].employee, pending);
+      if (data.get("acceptReceipt") !== "on" || data.get("receiptPreview") !== receiptHash(JSON.stringify(preview))) {
+        return invalid("Aceite o termo apresentado. Se o termo ou os dados da entrega mudaram, atualize a página e confira os itens.");
+      }
+      if (!sealAvailable()) return invalid("A assinatura eletrônica está indisponível. Avise o administrador.");
+      acceptanceId = randomUUID();
+      let code = acceptanceCode(companyId);
+      while (await tx.receiptAcceptance.findUnique({ where: { code }, select: { id: true } })) code = acceptanceCode(companyId);
+      const signedContent = JSON.stringify({ ...preview, actorId, confirmedAt: confirmedAt.toISOString(), method: "Conta autenticada",
+        code, ipAddress, userAgent } satisfies SignedReceipt);
+      await tx.receiptAcceptance.create({ data: { companyId, id: acceptanceId, code, termVersion: term.number, actorId, confirmedAt,
+        signedContent, signatureHash: receiptHash(signedContent), seal: receiptSeal(signedContent), ipAddress, userAgent } });
     }
-    const verificationCode = preview ? randomUUID() : null;
-    const signedContent = preview ? JSON.stringify({
-      ...preview, actorId, confirmedAt: confirmedAt.toISOString(), method: "Conta autenticada", verificationCode,
-    }) : null;
-    await tx.deliveryReceipt.create({ data: { companyId, deliveryId, actorId, confirmedAt, verificationCode, signedContent,
-      signatureHash: signedContent ? receiptHash(signedContent) : null } });
-    await tx.delivery.update({ where: { companyId_id: { companyId, id: deliveryId } }, data: { trackedUsage: true } });
-    await tx.equipmentEvent.create({ data: { companyId, subjectId: deliveryId, actorId, kind: "RECEIPT_CONFIRMED", occurredAt: confirmedAt } });
+    for (const delivery of pending) {
+      await tx.deliveryReceipt.create({ data: { companyId, deliveryId: delivery.id, actorId, confirmedAt, acceptanceId } });
+      await tx.delivery.update({ where: { companyId_id: { companyId, id: delivery.id } }, data: { trackedUsage: true } });
+      await tx.equipmentEvent.create({ data: { companyId, subjectId: delivery.id, actorId, kind: "RECEIPT_CONFIRMED", occurredAt: confirmedAt,
+        ...(acceptanceId && { note: JSON.stringify({ acceptanceId, termVersion: term!.version, deliveries: pending.length }) }) } });
+    }
   });
 }

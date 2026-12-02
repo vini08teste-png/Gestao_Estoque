@@ -1,4 +1,6 @@
 import Link from "next/link";
+import { headers } from "next/headers";
+import { QrCode } from "@/components/qr-code";
 import { notFound } from "next/navigation";
 import type { ReactNode } from "react";
 import { saveAlertDays } from "@/app/organization-actions";
@@ -417,8 +419,8 @@ const reportCompactColumns = new Set([
   "Quantidade", "Unidade de medida", "Nº do CA", "Número do contrato", "Data", "Prazo", "Data de entrega", "Data de devolução",
 ]);
 
-function ReportTable({ data, label, sheet = false }: {
-  data: Awaited<ReturnType<typeof reportRows>>; label: string; sheet?: boolean;
+function ReportTable({ data, label, sheet = false, origin = "" }: {
+  data: Awaited<ReturnType<typeof reportRows>>; label: string; sheet?: boolean; origin?: string;
 }) {
   if (!data.rows.length) return <p className="empty">Nenhum registro para estes filtros.</p>;
   return <div className="table-scroll" role="region" tabIndex={0} aria-label={`Tabela de ${label}`}>
@@ -432,7 +434,10 @@ function ReportTable({ data, label, sheet = false }: {
       <tbody>{(sheet ? data.rows : data.rows.slice(0, 200)).map((row, index) => <tr key={index}>{row.map((cell, position) => {
         const column = data.columns[position];
         return <td key={column} data-column={column} className={reportCompactColumns.has(column) ? "report-compact-value" : undefined}>
-          {typeof cell === "object" ? "href" in cell ? <Link className="text-action receipt-code" href={cell.href}>{cell.label}</Link> :
+          {typeof cell === "object" ? "href" in cell ? cell.code ? <Link className="acceptance-mark" href={cell.href}>
+            {origin && <QrCode value={origin + cell.href} label={`QR code do aceite ${cell.code}`} />}
+            <span><strong>Aceito eletronicamente</strong><span>{cell.acceptedAt}</span><span>Código: <strong>{cell.code}</strong></span></span>
+          </Link> : <Link className="text-action receipt-code" href={cell.href}>{cell.label}</Link> :
             <><strong>{cell.name}</strong><small>Matrícula {cell.registration}</small></> :
             cell === "" && !sheet ? "—" : cell}
         </td>;
@@ -445,6 +450,10 @@ export async function Reports({ scope, query }: { scope: AccessScope; query: Que
   if (!canViewReports(scope)) notFound();
   const individual = query.tipo === individualReport;
   const kind = reportKind(query);
+  // Endereço absoluto do QR code do aceite na ficha impressa.
+  const requestHeaders = await headers();
+  const host = requestHeaders.get("x-forwarded-host") ?? requestHeaders.get("host");
+  const origin = host ? `${requestHeaders.get("x-forwarded-proto") ?? (host.startsWith("127.0.0.1") || host.startsWith("localhost") ? "http" : "https")}://${host}` : "";
   const [units, employees] = await Promise.all([reportingUnits(scope), individual ? reportingEmployees(scope) : []]);
   const filters = reportFilters(query, units);
   const { unit, begin, end } = filters;
@@ -496,7 +505,7 @@ export async function Reports({ scope, query }: { scope: AccessScope; query: Que
           ["Unidade", employee.unit.name], ["Período", period],
         ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
       </dl>
-      <ReportTable data={sheet} label={individualReportLabel} sheet />
+      <ReportTable data={sheet} label={individualReportLabel} sheet origin={origin} />
       <p className="epi-print-help">Na janela de impressão, selecione <strong>Salvar como PDF</strong> para exportar.</p>
     </section>}
   </>;

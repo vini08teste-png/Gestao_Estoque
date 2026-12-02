@@ -2,8 +2,9 @@ import { randomUUID } from "node:crypto";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import type { ReactNode } from "react";
+import type { FormResult } from "@/lib/forms";
 import {
-  addStock, cancelRequestsInBatch, confirmReceipt, decideRequest, editDelivery, identifyItem, openRequest, registerDelivery, requestReplacement, retireDelivery,
+  addStock, cancelRequestsInBatch, confirmReceipt, confirmReceipts, decideRequest, editDelivery, identifyItem, openRequest, registerDelivery, requestReplacement, retireDelivery,
   closeUnconfirmedReceipt, removeExpectedItem, resetStockMinimum, saveEquipment, saveExpectedItem, saveRule, saveStockMinimum, saveWarehouse, transferEquipmentRequest, voidDelivery,
 } from "@/app/equipment-actions";
 import { ActionForm } from "@/components/action-form";
@@ -28,7 +29,7 @@ import { contractStockWhere, employeeContractsWhere, employeesWhere, managedCont
 import { canCheckEquipment, canCloseReceipt, canSetStockMinimum, deliveriesAwaitingReceipt, deliveryCorrectionFields, handlesStock, hasPersonalEquipment, operationalDeliveryWhere, ownEmployeeId, personalDeliveryWhere, requestWhere } from "@/lib/equipment-access";
 import { administrativelyClosedReceipt, brazilDay, conferenceEligible, formatDay, inputDay, itemsInUse, receiptClosureReasons, remainingItemQuantity, requestLabels, retirementLabels, todayInBrazil, tracksUsage } from "@/lib/equipment";
 import { contractNumberLabel, deliveryHistoryTitle, inventoryTitle, isCompany, itemCatalogTitle, operationRequestTab, personalEquipmentTitle, personalRequestsTitle, stockContractLabel } from "@/lib/organization";
-import { historicalReceiptLabel, receiptConsent, receiptHash, receiptPreview, receiptSignaturePath, receiptTerm, receiptTitle } from "@/lib/receipt-signature";
+import { activeReceiptTerm, historicalReceiptLabel, receiptConsent, receiptHash, receiptPreview, receiptSignaturePath, receiptTitle } from "@/lib/receipt-signature";
 import { openRequestStatuses, reportFilters, type Query } from "@/lib/reporting";
 import { deliveryOriginLot } from "@/lib/delivery-returns";
 import { isTreatmentGroup, treatmentGroups, treatmentToken, treatmentWhere, type TreatmentGroup } from "@/lib/request-treatment";
@@ -795,7 +796,7 @@ export async function Deliveries({ scope, create, requestId, registered, paper =
       actor: { select: { scopes: { where: { companyId }, select: { name: true, employeeId: true } } } },
       independentReturns: { select: { id: true, quantity: true, returnedAt: true, condition: true }, orderBy: { returnedAt: "asc" } },
       proof: { select: { deliveryId: true } },
-      receipt: { select: { confirmedAt: true, historical: true, verificationCode: true } },
+      receipt: { select: { confirmedAt: true, historical: true, verificationCode: true, acceptanceId: true } },
       retirement: { select: { reason: true, note: true, retiredAt: true } },
       returns: { select: { requestId: true, returnedAt: true, quantity: true, condition: true }, orderBy: { returnedAt: "asc" } },
       replacementRequests: { where: { status: { in: ["WAITING_CATALOG", "PENDING_APPROVAL", "WAITING_DELIVERY"] } },
@@ -823,7 +824,7 @@ export async function Deliveries({ scope, create, requestId, registered, paper =
     !replacementContracts.length ? null : <ReplacementDialog action={requestReplacement.bind(null, companyId, row.id, randomUUID())}
       item={row.equipment.name} quantity={remainingItemQuantity(row)} contracts={replacementContracts}
       selected={replacementContracts.find(({ id }) => id === (row.warehouseId ?? row.historicalContractId))?.id ?? ""} />;
-  const term = own ? receiptTerm(companyId) : null;
+  const term = own ? await activeReceiptTerm(db, companyId) : null;
   const personalSummary = own ? await personalEquipmentSummary(scope) : null;
   const unregisteredItems = own ? await db.unregisteredEquipment.findMany({ where: { companyId, employeeId: ownEmployeeId(scope) },
     select: { equipmentId: true, quantity: true, equipment: { select: { name: true } } }, orderBy: { equipment: { name: "asc" } } }) : [];
@@ -832,7 +833,7 @@ export async function Deliveries({ scope, create, requestId, registered, paper =
     if (row.receipt) return <div className="receipt-status">
       <span className="badge active">{row.receipt.historical ? historicalReceiptLabel :
         `Confirmado em ${dateTimeInBrazil.format(row.receipt.confirmedAt)}`}</span>
-      {row.receipt.verificationCode && <Link className="text-action" href={receiptSignaturePath(companyId, row.id)}>Ver comprovante de aceite</Link>}
+      {(row.receipt.acceptanceId || row.receipt.verificationCode) && <Link className="text-action" href={receiptSignaturePath(companyId, row.id)}>Ver comprovante de aceite</Link>}
     </div>;
     if (row.returnedQuantity === row.quantity) return row.independentReturns.length || row.returns.some(({ condition }) => condition === "apto") ? "Devolvido" : "Devolvido para descarte";
     if (!remainingItemQuantity(row)) return "Substituído sem devolução";
@@ -840,12 +841,16 @@ export async function Deliveries({ scope, create, requestId, registered, paper =
     if (row.retirement || !canConfirm) return "Aguardando confirmação";
     const action = confirmReceipt.bind(null, companyId, row.id);
     if (!term) return <ActionForm action={action} label="Confirmo que recebi" />;
-    const preview = receiptPreview(companyId, term, row);
-    return <ReceiptDialog action={action} fingerprint={receiptHash(JSON.stringify(preview))}
-      title={receiptTitle} content={term.content} consent={receiptConsent} employee={row.employee}
-      item={{ ...preview.items[0], date: formatDay(row.deliveredAt) }}
-      logo={isCompany(companyId) && <Brand company={companyId} variant="color" />} />;
+    return receiptDialog(action, [row]);
   };
+  /** Janela do termo vigente para uma ou várias entregas: o aceite cobre exatamente os itens exibidos. */
+  function receiptDialog(action: (state: FormResult, data: FormData) => Promise<FormResult>, list: (typeof rows)[number][], label?: string) {
+    const preview = receiptPreview(companyId, term!, list[0].employee, list);
+    return <ReceiptDialog action={action} fingerprint={receiptHash(JSON.stringify(preview))} label={label}
+      title={receiptTitle} content={term!.content} version={term!.version} consent={receiptConsent} employee={list[0].employee}
+      items={preview.items.map((item) => ({ ...item, date: formatDay(new Date(item.deliveredAt)) }))}
+      logo={isCompany(companyId) && <Brand company={companyId} variant="color" />} />;
+  }
   const returnAction = (row: (typeof rows)[number]) => {
     if (!operator || !remainingItemQuantity(row) || row.replacementRequests.length) return null;
     const contractActive = row.stock ? row.stock.warehouse.active : row.historicalContract?.active ?? true;
@@ -935,6 +940,13 @@ export async function Deliveries({ scope, create, requestId, registered, paper =
       {retired && <p className="feedback success operation-feedback" role="status">Item retirado de uso. A entrega ficou registrada no histórico.</p>}
       {pending.length > 0 && <section aria-labelledby="itens-a-confirmar">
         <h2 className="section-title" id="itens-a-confirmar">Aguardando confirmação</h2>
+        {pending.length > 1 && (() => {
+          const confirmable = pending.filter((row) => !row.retirement && remainingItemQuantity(row) > 0);
+          if (confirmable.length < 2) return null;
+          const action = confirmReceipts.bind(null, companyId, confirmable.map(({ id }) => id));
+          const label = `Confirmar todos (${confirmable.length})`;
+          return <div className="operation-actions">{term ? receiptDialog(action, confirmable, label) : <ActionForm action={action} label={label} />}</div>;
+        })()}
         <div className="personal-equipment">{pending.map((row) => itemCard(row, true))}</div>
       </section>}
       <section aria-labelledby="itens-em-uso">

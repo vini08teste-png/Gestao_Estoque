@@ -132,3 +132,9 @@ Testes, acessibilidade, segurança, autorização entre empresas, concorrência 
 - Ordem obrigatória: backup ou branch do Neon, ensaio, migração da produção, depois merge na `main`.
 - Instant Rollback do Vercel volta só o código; migrações aditivas permanecem e são compatíveis com a versão anterior. Restaurar o banco é outra operação, que perde o que foi gravado depois do backup.
 - Roteiro completo em [docs/etapa-final-refatoracao-operacional.md](docs/etapa-final-refatoracao-operacional.md#publicação).
+
+## 13. Termo de recebimento e aceite eletrônico
+- O administrador publica o termo por empresa, em versões; sem termo vigente, a confirmação de recebimento é simples.
+- Com termo vigente, o aceite guarda o conteúdo exibido, hash SHA-256, selo HMAC do servidor (`RECEIPT_SEAL_SECRET`), código curto, data e hora, IP e navegador; um aceite pode cobrir várias entregas ("Confirmar todos").
+- A ficha individual mostra QR code, código e data e hora do aceite; o comprovante exige login (sem página pública).
+- Detalhes em [docs/termo-de-recebimento.md](docs/termo-de-recebimento.md).

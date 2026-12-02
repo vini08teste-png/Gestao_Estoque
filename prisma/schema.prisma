@@ -26,6 +26,7 @@ model Company {
   scopes    UserScope[]
   equipment Equipment[]
   expectedItems ExpectedItem[]
+  receiptTerms ReceiptTerm[]
 }
 
 model Unit {
@@ -94,6 +95,8 @@ model User {
   requestedTransfers StockTransfer[] @relation("RequestedTransfers")
   approvedTransfers StockTransfer[] @relation("ApprovedTransfers")
   executedTransfers StockTransfer[] @relation("ExecutedTransfers")
+  receiptTerms ReceiptTerm[]
+  receiptAcceptances ReceiptAcceptance[]
 }
 
 model EmployeeContract {
@@ -470,10 +473,49 @@ model DeliveryReceipt {
   verificationCode String? @unique
   signedContent String?
   signatureHash String?
+  /// Aceite eletrônico com termo oficial; um aceite pode cobrir várias entregas.
+  acceptanceId String?
   delivery    Delivery @relation(fields: [companyId, deliveryId], references: [companyId, id], onDelete: Restrict)
   actor       User @relation(fields: [actorId], references: [id], onDelete: Restrict)
+  acceptance  ReceiptAcceptance? @relation(fields: [companyId, acceptanceId], references: [companyId, id], onDelete: Restrict)
 
   @@id([companyId, deliveryId])
+  @@index([companyId, acceptanceId])
+}
+
+/// Versões do termo de recebimento publicadas pelo administrador. Vale a maior versão não retirada.
+model ReceiptTerm {
+  companyId   String
+  version     Int
+  content     String
+  actorId     String
+  publishedAt DateTime @default(now())
+  retiredAt   DateTime?
+  company     Company @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  actor       User @relation(fields: [actorId], references: [id], onDelete: Restrict)
+  acceptances ReceiptAcceptance[]
+
+  @@id([companyId, version])
+}
+
+/// Aceite eletrônico: conteúdo exibido, hash, selo HMAC do servidor, código curto e evidências da sessão.
+model ReceiptAcceptance {
+  companyId     String
+  id            String
+  code          String @unique
+  termVersion   Int
+  actorId       String
+  confirmedAt   DateTime
+  signedContent String
+  signatureHash String
+  seal          String
+  ipAddress     String?
+  userAgent     String?
+  term          ReceiptTerm @relation(fields: [companyId, termVersion], references: [companyId, version], onDelete: Restrict)
+  actor         User @relation(fields: [actorId], references: [id], onDelete: Restrict)
+  receipts      DeliveryReceipt[]
+
+  @@id([companyId, id])
 }
 
 model DeliveryProof {

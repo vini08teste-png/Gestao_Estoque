@@ -354,26 +354,8 @@ test("perfil Gerência rejeita um pedido com justificativa e aprova outro para e
   const inUse = page.getByRole("region", { name: "Itens em uso" });
   await expect(awaitingReceipt).toContainText(scenario.uniform.item.name);
   await expect(inUse).not.toContainText(scenario.uniform.item.name);
-  if (process.env.EPI_RECEIPT_DEMO === "true") {
-    await awaitingReceipt.getByRole("button", { name: "Confirmar recebimento" }).click();
-    const dialog = page.getByRole("dialog", { name: "Ficha de EPI e Termo de Compromisso" });
-    const sign = dialog.getByRole("button", { name: "Assinar e confirmar recebimento" });
-    await expect(sign).toBeDisabled();
-    await expect(dialog.locator('input[type="password"]')).toHaveCount(0);
-    await dialog.getByRole("button", { name: "Cancelar" }).click();
-    await expect(dialog).toBeHidden();
-    await awaitingReceipt.getByRole("button", { name: "Confirmar recebimento" }).click();
-    await dialog.getByRole("checkbox").check();
-    await sign.click();
-    await expect(dialog).toBeHidden();
-    await page.getByRole("link", { name: "Ver comprovante de aceite" }).first().click();
-    await expect(page.getByRole("heading", { name: "Comprovante de aceite" })).toBeVisible();
-    await expect(page.getByText("Termo de demonstração", { exact: true })).toBeVisible();
-    await expect(page.getByText("Conta autenticada", { exact: true })).toBeVisible();
-    await page.getByRole("link", { name: "Voltar", exact: true }).click();
-  } else {
-    await awaitingReceipt.getByRole("button", { name: "Confirmo que recebi" }).click();
-  }
+  // Sem termo vigente a confirmação é simples; o aceite com termo está em receipt-term.spec.ts.
+  await awaitingReceipt.getByRole("button", { name: "Confirmo que recebi" }).click();
   await expect(inUse).toContainText(scenario.uniform.item.name);
   await expect(inUse).toContainText("Confirmado em");
   await expect(awaitingReceipt).toHaveCount(0);

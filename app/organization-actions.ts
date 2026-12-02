@@ -58,6 +58,37 @@ export async function saveCompany(companyId: string, _: FormResult, data: FormDa
   return finishSave(result, data, `/${companyId}`);
 }
 
+/**
+ * Publica uma nova versão do termo de recebimento. As confirmações seguintes passam a usar o termo com aceite eletrônico;
+ * os aceites anteriores guardam a versão que foi lida. Só o administrador.
+ */
+export async function publishReceiptTerm(companyId: string, expectedVersion: number, _: FormResult, data: FormData) {
+  const result = await save(companyId, async (tx, actor) => {
+    const content = text(data, "content").replaceAll(String.fromCharCode(13), "").trim();
+    if (content.length < 50 || content.length > 20_000) throw new FormError("Informe o texto do termo com 50 a 20.000 caracteres.");
+    const latest = await tx.receiptTerm.findFirst({ where: { companyId }, orderBy: { version: "desc" }, select: { version: true, content: true, retiredAt: true } });
+    if ((latest?.version ?? 0) !== expectedVersion) throw new FormError("O termo foi alterado por outra pessoa. Atualize a página.");
+    if (latest && !latest.retiredAt && latest.content === content) throw new FormError("O texto é igual ao da versão vigente.");
+    const version = (latest?.version ?? 0) + 1;
+    await tx.receiptTerm.updateMany({ where: { companyId, retiredAt: null }, data: { retiredAt: new Date() } });
+    await tx.receiptTerm.create({ data: { companyId, version, content, actorId: actor } });
+    await organizationEvent(tx, companyId, actor, companyId, "RECEIPT_TERM_PUBLISHED", { version, previous: latest?.version ?? null });
+  });
+  if (!result.success) return result;
+  redirect(`/${companyId}/empresa?termo=publicado`);
+}
+
+/** Desativa o termo vigente: as confirmações seguintes voltam a ser simples. Os aceites registrados não mudam. */
+export async function retireReceiptTerm(companyId: string, version: number, _: FormResult) {
+  const result = await save(companyId, async (tx, actor) => {
+    const retired = await tx.receiptTerm.updateMany({ where: { companyId, version, retiredAt: null }, data: { retiredAt: new Date() } });
+    if (retired.count !== 1) throw new FormError("O termo foi alterado por outra pessoa. Atualize a página.");
+    await organizationEvent(tx, companyId, actor, companyId, "RECEIPT_TERM_RETIRED", { version });
+  });
+  if (!result.success) return result;
+  redirect(`/${companyId}/empresa?termo=desativado`);
+}
+
 export async function saveAlertDays(companyId: string, _: FormResult, data: FormData) {
   const result = await save(companyId, async (tx) => {
     const alertDays = ["short", "medium", "long"].map((name) => Number(text(data, name)));

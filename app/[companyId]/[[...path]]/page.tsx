@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import type { ReactNode } from "react";
-import { grantSupervisorAccess, removeEmployee, removeUserAccess, resetUserPassword, saveCompany, saveEmployee, saveUnit, saveUser } from "@/app/organization-actions";
+import { grantSupervisorAccess, publishReceiptTerm, removeEmployee, removeUserAccess, resetUserPassword, retireReceiptTerm, saveCompany, saveEmployee, saveUnit, saveUser } from "@/app/organization-actions";
 import { AccessScopeFields } from "@/components/access-scope-fields";
 import { ActionForm } from "@/components/action-form";
 import { Catalog, Deliveries, ExpectedItems, Inventory, Requests, Rules } from "@/components/equipment-pages";
@@ -404,8 +404,13 @@ async function Users({ scope, edit, viewerId, profile, employeeId, remove, remov
   );
 }
 
-function Company({ scope }: { scope: AccessScope }) {
+async function Company({ scope, feedback }: { scope: AccessScope; feedback: string }) {
   if (!canAdminister(scope) || !isCompany(scope.companyId)) notFound();
+  const terms = await db.receiptTerm.findMany({ where: { companyId: scope.companyId }, orderBy: { version: "desc" }, take: 10,
+    select: { version: true, content: true, publishedAt: true, retiredAt: true, _count: { select: { acceptances: true } } } });
+  const latest = terms[0];
+  const active = latest && !latest.retiredAt ? latest : null;
+  const date = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short", timeZone: "America/Sao_Paulo" });
   return (
     <>
       <Heading title="Empresa" description={companyBrands[scope.companyId].label} />
@@ -413,6 +418,28 @@ function Company({ scope }: { scope: AccessScope }) {
         <ActionForm action={saveCompany.bind(null, scope.companyId)} continueLabel="Salvar e continuar">
           <TextField name="name" label="Nome de exibição" value={scope.company.name} />
         </ActionForm>
+      </section>
+      <section className="panel editor receipt-term-admin" aria-labelledby="receipt-term-title">
+        <h2 id="receipt-term-title">Termo de recebimento</h2>
+        {feedback === "publicado" && <p className="feedback success" role="status">Nova versão do termo publicada.</p>}
+        {feedback === "desativado" && <p className="feedback success" role="status">Termo desativado. As confirmações voltam a ser simples.</p>}
+        <p>{active ? <>Versão vigente: <strong>{scope.companyId}-v{active.version}</strong>, publicada em {date.format(active.publishedAt)} ·{" "}
+          {active._count.acceptances} {active._count.acceptances === 1 ? "aceite" : "aceites"}.</> :
+          "Nenhum termo vigente. O colaborador confirma o recebimento sem termo e sem código de verificação."}</p>
+        <p><small>Ao publicar, as próximas confirmações exigem a leitura e o aceite do termo, com código de verificação, selo do servidor, data e hora,
+          IP e navegador. Os aceites já registrados guardam a versão lida e não mudam. Valide o texto com o jurídico ou o SESMT.</small></p>
+        <ActionForm action={publishReceiptTerm.bind(null, scope.companyId, latest?.version ?? 0)} label={active ? "Publicar nova versão" : "Publicar termo"}>
+          <label className="field">Texto do termo
+            <textarea name="content" rows={14} minLength={50} maxLength={20_000} required defaultValue={active?.content ?? ""} />
+          </label>
+        </ActionForm>
+        {active && <ActionForm action={retireReceiptTerm.bind(null, scope.companyId, active.version)} label="Desativar termo" destructive>
+          <p>As confirmações seguintes deixam de exigir o termo. Os aceites registrados continuam válidos.</p>
+        </ActionForm>}
+        {terms.length > 0 && <details className="record-details"><summary>Versões publicadas</summary>
+          <ul>{terms.map((term) => <li key={term.version}>{scope.companyId}-v{term.version} · publicada em {date.format(term.publishedAt)}
+            {term.retiredAt ? ` · encerrada em ${date.format(term.retiredAt)}` : " · vigente"} · {term._count.acceptances} aceite(s)</li>)}</ul>
+        </details>}
       </section>
     </>
   );
@@ -445,7 +472,7 @@ export default async function CompanyPage({ params, searchParams }: {
       remove={typeof search.apagar === "string" ? search.apagar : ""} removed={search.resultado === "apagado"}
       profile={typeof search.perfil === "string" && Object.hasOwn(roles, search.perfil) ? search.perfil as Role : undefined}
       employeeId={typeof search.colaborador === "string" ? search.colaborador : ""} />,
-    empresa: <Company scope={scope} />,
+    empresa: <Company scope={scope} feedback={typeof search.termo === "string" ? search.termo : ""} />,
     epis: <Catalog scope={scope} edit={edit} />,
     contratos: <Inventory scope={scope} viewerId={viewer.id} operation="" contractsOnly feedback={search.reativado === "1" ? "Contrato reativado." : ""} />,
     estoque: <Inventory scope={scope} viewerId={viewer.id} query={search} operation={typeof search.acao === "string" ? search.acao : ""} registered={search.entrada === "1"}

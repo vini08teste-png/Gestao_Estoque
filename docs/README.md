@@ -14,6 +14,7 @@ O sistema controla o estoque, as solicitações e as entregas de EPIs e uniforme
 | [Refatoração das regras operacionais](refatoracao-operacional.md) | R.O., saldo em uso, ajustes, transferências, encerramento e validação das migrações. |
 | [Revisão complementar](revisao-complementar.md) | Conferência inicial, recebimentos de desligados, remoção do R.O., encerramento de contratos e decisões pendentes. |
 | [Etapa final da refatoração operacional](etapa-final-refatoracao-operacional.md) | Reativação de contratos, cancelamento automático, devoluções, mínimo por contrato, refinamentos de lógica e publicação. |
+| [Termo de recebimento e aceite eletrônico](termo-de-recebimento.md) | Publicação do termo, aceite com selo e código curto, confirmação em lote e ficha com QR code. |
 | [Fundação visual · Fase 1](ui-ux-2.0/implementacao-fase-1.md) | Temas, componentes compartilhados, hierarquia de ações e validação de interface. |
 | [Layout global e navegação · Fase 2](ui-ux-2.0/implementacao-fase-2.md) | Grupos por perfil, menu mobile, pendências e contexto no cabeçalho. |
 | [Operação · Fase 3](ui-ux-2.0/implementacao-fase-3.md) | Estoque, solicitações, entregas, colaboradores, equipes e contratos. |

@@ -365,6 +365,12 @@ button:disabled { cursor: wait; opacity: .68; }
 .receipt-dialog { --dialog-width: 760px; }
 .receipt-dialog-heading { display: flex; align-items: center; gap: var(--space-3); }
 .receipt-dialog-heading .brand-logo { width: 76px; flex: none; }
+.receipt-items { width: 100%; border-collapse: collapse; font-size: .875rem; }
+.receipt-items th, .receipt-items td { padding: var(--space-1) var(--space-2); border-bottom: 1px solid var(--line, #d9dee8); text-align: left; }
+.receipt-term-admin textarea { font-family: inherit; min-height: 240px; }
+.acceptance-mark { display: flex; align-items: center; gap: var(--space-2); }
+.acceptance-mark svg { width: 72px; height: 72px; flex: none; }
+.acceptance-mark span { display: grid; gap: 2px; font-size: .8125rem; }
 .receipt-dialog-content h3 { margin-top: 14px; }
 .receipt-dialog-footer .check { align-items: start; }
 .receipt-term-text { white-space: pre-wrap; margin-block: 12px; }

@@ -25,7 +25,7 @@ export type AlertKind = keyof typeof alertLabels;
 export type ReportKind = keyof typeof reportLabels;
 export type Query = Record<string, string | string[] | undefined>;
 type ReportPerson = { name: string; registration: string };
-type Cell = string | number | ReportPerson | { href: string; label: string };
+type Cell = string | number | ReportPerson | { href: string; label: string; code?: string; acceptedAt?: string };
 type Table = { columns: string[]; rows: Cell[][] };
 
 export type Deadline = {
@@ -162,7 +162,7 @@ async function deliveredItems(scope: AccessScope, filters: Filters, kind: Report
       equipment: { select: { name: true, certificate: true } },
       stock: { select: { warehouse: { select: { contractNumber: true, unit: { select: { name: true } } } } } },
       historicalContract: { select: { unit: { select: { name: true } } } },
-      receipt: { select: { historical: true, verificationCode: true, confirmedAt: true } },
+      receipt: { select: { historical: true, verificationCode: true, confirmedAt: true, acceptance: { select: { code: true, confirmedAt: true } } } },
       returns: { select: { returnedAt: true }, orderBy: { returnedAt: "asc" } },
       independentReturns: { select: { returnedAt: true, quantity: true }, orderBy: { returnedAt: "asc" } },
     },
@@ -177,13 +177,20 @@ function deliveryCells(row: Awaited<ReturnType<typeof deliveredItems>>[number]) 
   return [row.quantity, "", row.equipment.name, row.equipment.certificate ?? "", contractNumber, formatDay(row.deliveredAt), dates.join("\n")] as const;
 }
 
+const dateTimeBrazil = new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", dateStyle: "short", timeStyle: "short" });
+
 export async function individualReportRows(scope: AccessScope, filters: Filters, employeeId: string): Promise<Table> {
   const [quantity, measure, item, ca, contract, delivery, returned] = deliveryReportColumns;
   const columns = [quantity, measure, item, ca, contract, delivery, "Rubrica do empregado", returned, "Rubrica de devolução", "Recebimento"];
   const rows = await deliveredItems(scope, filters, individualReport, employeeId);
   return { columns, rows: rows.map((row) => {
     const [quantity, measure, item, ca, contract, delivery, returned] = deliveryCells(row);
-    const signature = row.receipt?.verificationCode ? {
+    // Aceite eletrônico com termo: código curto, data e hora e QR code para o comprovante (que exige login).
+    const acceptance = row.receipt?.acceptance;
+    const signature = acceptance ? {
+      href: receiptSignaturePath(scope.companyId, row.id), code: acceptance.code, acceptedAt: dateTimeBrazil.format(acceptance.confirmedAt),
+      label: `Aceito eletronicamente em ${dateTimeBrazil.format(acceptance.confirmedAt)} · Código ${acceptance.code}`,
+    } : row.receipt?.verificationCode ? {
       href: receiptSignaturePath(scope.companyId, row.id), label: `Assinatura eletrônica · ${row.receipt.verificationCode}`,
     } : "";
     const receipt = row.receipt ? row.receipt.historical ? "Registro anterior" : formatDay(brazilDay(row.receipt.confirmedAt)) :

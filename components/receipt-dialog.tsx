@@ -3,33 +3,36 @@
 import { useActionState, useId, useRef, useState, type ReactNode } from "react";
 import type { FormResult } from "@/lib/forms";
 
-export function ReceiptDialog({ action, fingerprint, title, consent, content, logo, employee, item }: {
+type ReceiptItem = { deliveryId: string; description: string; quantity: number; certificate: string | null; date: string };
+
+/** Janela do termo vigente: o colaborador lê o termo e os itens e assina o aceite eletrônico de uma ou várias entregas. */
+export function ReceiptDialog({ action, fingerprint, title, consent, content, version, logo, employee, items, label }: {
   action: (state: FormResult, data: FormData) => Promise<FormResult>;
-  fingerprint: string; title: string; consent: string; content: string; logo: ReactNode;
+  fingerprint: string; title: string; consent: string; content: string; version: string; logo: ReactNode;
   employee: { name: string; registration: string };
-  item: { description: string; quantity: number; certificate: string | null; date: string };
+  items: ReceiptItem[];
+  label?: string;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const headingId = useId();
   const [accepted, setAccepted] = useState(false);
   const [result, submit, pending] = useActionState(action, {});
   return <>
-    <button type="button" className="button primary" onClick={() => dialog.current?.showModal()}>Confirmar recebimento</button>
+    <button type="button" className="button primary" onClick={() => dialog.current?.showModal()}>{label ?? "Confirmar recebimento"}</button>
     <dialog ref={dialog} className="ui-dialog receipt-dialog panel" aria-labelledby={headingId}
       onClose={() => setAccepted(false)} onCancel={(event) => { if (pending) event.preventDefault(); }}>
       <form action={submit}>
         <header className="ui-dialog-heading receipt-dialog-heading">{logo}<div><h2 id={headingId}>{title}</h2>
-          <p>{employee.name} · Matrícula {employee.registration}</p></div></header>
+          <p>{employee.name} · Matrícula {employee.registration} · Termo {version}</p></div></header>
         <div className="ui-dialog-content receipt-dialog-content" tabIndex={0}>
-          <p className="feedback info">Termo de demonstração</p>
           <p className="receipt-term-text">{content}</p>
-          <h3>Equipamentos desta entrega</h3>
-          <dl className="delivery-summary">
-            <div><dt>Descrição</dt><dd>{item.description}</dd></div>
-            <div><dt>Quantidade a confirmar</dt><dd>{item.quantity}</dd></div>
-            <div><dt>CA</dt><dd>{item.certificate ?? "—"}</dd></div>
-            <div><dt>Data da entrega</dt><dd>{item.date}</dd></div>
-          </dl>
+          <h3>{items.length === 1 ? "Equipamento desta entrega" : `Equipamentos destas ${items.length} entregas`}</h3>
+          <table className="receipt-items">
+            <thead><tr><th scope="col">Descrição</th><th scope="col">Qtd.</th><th scope="col">CA</th><th scope="col">Entrega</th></tr></thead>
+            <tbody>{items.map((item) => <tr key={item.deliveryId}>
+              <td>{item.description}</td><td>{item.quantity}</td><td>{item.certificate ?? "—"}</td><td>{item.date}</td>
+            </tr>)}</tbody>
+          </table>
         </div>
         <footer className="ui-dialog-footer receipt-dialog-footer">
           <input type="hidden" name="receiptPreview" value={fingerprint} />
