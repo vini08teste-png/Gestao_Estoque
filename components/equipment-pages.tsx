@@ -1016,7 +1016,8 @@ export async function Deliveries({ scope, create, requestId, registered, paper =
           {row.retirement && <details className="record-details"><summary>Retirado de uso</summary>
             <p>{retirementLabels[row.retirement.reason]} · {dateTimeInBrazil.format(row.retirement.retiredAt)}</p><p>{row.retirement.note}</p>
           </details>}
-        </div> : row.trackedUsage ? "—" : null}{returnAction(row)}</>,
+        </div> : row.trackedUsage && !returnAction(row) ? "—" : null}
+          {returnAction(row) && <div className="item-situation-action">{returnAction(row)}</div>}</>,
         row.proof ? <a className="text-action" href={`/comprovantes/${companyId}/${row.id}`}>Baixar</a> : "—",
         ...(admin ? [row.conferenceRevision || row.receiptClosureReason ? "Registro preservado" : row.receipt?.verificationCode ? "Assinado" : <RowActions id={`delivery-actions-${row.id}`}
           label={`Ações de ${row.equipment.name} para ${row.employee.name} em ${formatDay(row.deliveredAt)}`}>
