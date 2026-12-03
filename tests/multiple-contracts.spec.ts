@@ -64,12 +64,14 @@ test("contratos separam a atuação do R.O. dos vínculos como colaborador", asy
     await page.locator(".sidebar").getByRole("button", { name: "Sair" }).click();
     await login(page, scenario.supervisor.email, scenario.supervisor.password);
     await page.goto("/tsa/colaboradores");
-    await expect(page.getByText(scenario.worker.name, { exact: true })).toBeVisible();
+    // O cadastro foi salvo pelo formulário, que grava o nome em caixa alta.
+    await expect(page.getByText(scenario.worker.name.toLocaleUpperCase("pt-BR"), { exact: true })).toBeVisible();
     expect((await page.request.get(`/tsa/entregas?solicitacao=${request.id}`)).status()).toBe(404);
     await page.locator(".sidebar").getByRole("button", { name: "Sair" }).click();
     await login(page, alternateLead.email, secret);
     await page.goto("/tsa/colaboradores");
-    await expect(page.getByText(scenario.worker.name, { exact: true })).toBeVisible();
+    // O cadastro foi salvo pelo formulário, que grava o nome em caixa alta.
+    await expect(page.getByText(scenario.worker.name.toLocaleUpperCase("pt-BR"), { exact: true })).toBeVisible();
     const initialBalance = await balance();
     await page.goto(`/tsa/entregas?solicitacao=${request.id}`);
     await expect(page.getByLabel("Número do contrato")).toHaveValue(otherWarehouse.id);

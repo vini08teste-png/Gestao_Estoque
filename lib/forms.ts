@@ -12,3 +12,6 @@ export function emailAddress(data: FormData) {
 export function validEmail(email: string) {
   return email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 }
+
+/** Nome de pessoa padronizado: espaços únicos e caixa alta (pt-BR), independente de como foi digitado. */
+export const personName = (value: string) => value.trim().replace(/\s+/g, " ").toLocaleUpperCase("pt-BR");

@@ -649,7 +649,8 @@ test("pedidos vão direto para atendimento e os perfis operacionais veem o saldo
 test("colaborador terceirizado pode liderar a equipe da unidade onde atua", async ({ page }) => {
   test.setTimeout(60_000);
   const companyId = "tsa";
-  const name = `Gerência terceirizada ${scenario.tag}`;
+  // O nome é gravado em caixa alta.
+  const name = `Gerência terceirizada ${scenario.tag}`.toLocaleUpperCase("pt-BR");
   const registration = `EXT-${scenario.tag}`;
   const email = `gerencia-luk-${scenario.tag}@example.test`;
   const adminEmail = `admin-luk-${scenario.tag}@example.test`;

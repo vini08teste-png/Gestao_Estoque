@@ -341,3 +341,23 @@ test("todo EPI novo pertence a um contrato e os registros antigos sem contrato c
     expect((await db.equipmentRequest.findUniqueOrThrow({ where: { companyId_id: { companyId, id: legacyRequest.id } } })).status).toBe("WAITING_DELIVERY");
   } finally { await db.$disconnect(); }
 });
+
+test("nome do colaborador é gravado em caixa alta, com acentos e espaços padronizados", async ({ page }) => {
+  test.setTimeout(60_000);
+  const db = testDb();
+  try {
+    const s = await seedScenario(db);
+    const admin = await createAdmin(db, companyId, s.tag);
+    await login(page, admin);
+    await page.goto("/tsa/colaboradores?edit=novo");
+    await page.getByLabel("Matrícula").fill(`${s.tag}-CX`);
+    await page.getByLabel("Nome completo").fill("  joão   da conceição ");
+    await page.locator('select[name="unit"]').selectOption(s.unit.id);
+    await page.locator('select[name="contract"]').selectOption(s.warehouse.id);
+    await page.getByLabel("Função").fill("Auxiliar");
+    await page.getByRole("button", { name: "Salvar", exact: true }).click();
+    await expect(page).toHaveURL(/\/tsa\/colaboradores/);
+    await expect.poll(async () => (await db.employee.findFirst({ where: { companyId, registration: `${s.tag}-CX`.toUpperCase() } }))?.name)
+      .toBe("JOÃO DA CONCEIÇÃO");
+  } finally { await db.$disconnect(); }
+});

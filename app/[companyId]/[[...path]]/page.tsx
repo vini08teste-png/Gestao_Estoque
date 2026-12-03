@@ -64,8 +64,8 @@ function ActiveField({ active = true }: { active?: boolean }) {
   return <label className="check"><input name="active" type="checkbox" defaultChecked={active} /> Cadastro ativo</label>;
 }
 
-function TextField({ label, name, value, max = 120 }: { label: string; name: string; value?: string; max?: number }) {
-  return <label className="field">{label}<input name={name} defaultValue={value} maxLength={max} required /></label>;
+function TextField({ label, name, value, max = 120, upper = false }: { label: string; name: string; value?: string; max?: number; upper?: boolean }) {
+  return <label className="field">{label}<input name={name} defaultValue={value} maxLength={max} required className={upper ? "uppercase-input" : undefined} /></label>;
 }
 
 async function Units({ scope, edit }: { scope: AccessScope; edit: string }) {
@@ -196,7 +196,7 @@ async function Employees({ scope, edit, supervisorAccess, query, status, filters
             <ActionForm key={edit} action={saveEmployee.bind(null, companyId, current?.id ?? null)} continueLabel="Salvar e continuar" reset={!current}>
               <div className="form-grid">
                 <TextField name="registration" label="Matrícula" value={current?.registration} max={32} />
-                <TextField name="name" label="Nome completo" value={current?.name} />
+                <TextField name="name" label="Nome completo" value={current?.name} upper />
                 <div className="field">
                   <label htmlFor="employee-company">Empresa</label>
                   <input id="employee-company" name="contractorCompany" defaultValue={current?.contractorCompany ?? ""}

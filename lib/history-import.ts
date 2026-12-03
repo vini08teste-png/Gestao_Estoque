@@ -1,4 +1,5 @@
 import "server-only";
+import { personName } from "@/lib/forms";
 import { createHash } from "node:crypto";
 import type { Prisma } from "@/generated/prisma/client";
 import { todayInBrazil } from "./equipment";
@@ -55,7 +56,7 @@ export function readHistoryImport(source: string): Entry[] | string {
     if (!/^\d+$/.test(amount) || quantity < 1 || quantity > 1_000_000) {
       return `Linha ${line}: informe uma quantidade inteira entre 1 e 1.000.000.`;
     }
-    entries.push({ line, registration: registration.toUpperCase(), name, jobTitle, item, certificate, quantity, date });
+    entries.push({ line, registration: registration.toUpperCase(), name: personName(name), jobTitle, item, certificate, quantity, date });
   }
   return entries;
 }

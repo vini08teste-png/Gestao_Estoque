@@ -6,7 +6,7 @@ import { Prisma } from "@/generated/prisma/client";
 import { canAdminister, requireScope, type AccessScope } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { canAddEmployees, canGrantSupervisorAccess, employeeHasDependencies, employeeRemovalSelect, employeesWhere, managedContracts, unitsWhere } from "@/lib/directory";
-import { emailAddress, text, validEmail, type FormResult } from "@/lib/forms";
+import { emailAddress, text, validEmail, type FormResult, personName } from "@/lib/forms";
 import { finishSave } from "@/lib/form-navigation";
 import { roles } from "@/lib/organization";
 import { hashPassword, passwordLengthText, validPassword, verifyPassword } from "@/lib/password";
@@ -164,7 +164,7 @@ export async function saveEmployee(companyId: string, id: string | null, _: Form
       contractId,
       ...(data.has("contractorCompany") && { contractorCompany: contractorCompany || null }),
       registration: required(data, "registration", "a matrícula", 32).toUpperCase(),
-      name: required(data, "name", "o nome"),
+      name: personName(required(data, "name", "o nome")),
       jobTitle: required(data, "jobTitle", "a função"),
       active: data.get("active") === "on",
     };
