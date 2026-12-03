@@ -823,6 +823,30 @@ async function restoreDeliveryStock(tx: Prisma.TransactionClient, companyId: str
   }
 }
 
+/**
+ * Preenche o contrato de uma ficha de papel que ainda não tem nenhum, inclusive se já foi conferida (registro preservado).
+ * Não altera colaborador, item, quantidade, data, recebimento nem conferência; trocar um contrato existente continua proibido.
+ */
+export async function assignDeliveryContract(companyId: string, id: string, _: FormResult, data: FormData) {
+  const result = await mutate(companyId, canAdminister, async (tx, scope, actorId) => {
+    const delivery = await tx.delivery.findUnique({ where: { companyId_id: { companyId, id }, voidedAt: null },
+      select: { warehouseId: true, historicalContractId: true, contractNumber: true } });
+    if (!delivery) return invalid("Entrega indisponível no histórico.");
+    if (delivery.warehouseId || delivery.historicalContractId || delivery.contractNumber) return invalid("Esta entrega já tem contrato e não pode ser alterada por aqui.");
+    const contractNumber = field(data, "contractNumber", contractNumberLabel, 120);
+    const note = field(data, "note", "Motivo", 500);
+    const contractId = await historicalContractId(tx, scope, contractNumber);
+    if (!contractId) return invalid(contractRequired);
+    const updated = await tx.delivery.updateMany({ where: { companyId, id, voidedAt: null, warehouseId: null, historicalContractId: null, contractNumber: null },
+      data: { contractNumber, historicalContractId: contractId } });
+    if (updated.count !== 1) return invalid("O registro mudou. Atualize a página.");
+    await tx.equipmentEvent.create({ data: { companyId, actorId, subjectId: id, kind: "DELIVERY_CONTRACT_ASSIGNED",
+      note: JSON.stringify({ contractId, contractNumber, note }) } });
+  });
+  if (!result.success) return result;
+  redirect(`/${companyId}/entregas?informar=${encodeURIComponent(id)}&informado=1`);
+}
+
 export async function editDelivery(companyId: string, id: string, _: FormResult, data: FormData) {
   const result = await mutate(companyId, canAdminister, async (tx, scope, actorId) => {
     const key = { companyId_id: { companyId, id } };

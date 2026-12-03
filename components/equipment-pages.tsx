@@ -4,7 +4,7 @@ import { notFound } from "next/navigation";
 import type { ReactNode } from "react";
 import type { FormResult } from "@/lib/forms";
 import {
-  addStock, cancelRequestsInBatch, confirmReceipt, confirmReceipts, decideRequest, editDelivery, identifyItem, openRequest, registerDelivery, requestReplacement, retireDelivery,
+  addStock, assignDeliveryContract, cancelRequestsInBatch, confirmReceipt, confirmReceipts, decideRequest, editDelivery, identifyItem, openRequest, registerDelivery, requestReplacement, retireDelivery,
   closeUnconfirmedReceipt, removeExpectedItem, resetStockMinimum, saveEquipment, saveExpectedItem, saveRule, saveStockMinimum, saveWarehouse, transferEquipmentRequest, voidDelivery,
 } from "@/app/equipment-actions";
 import { ActionForm } from "@/components/action-form";
@@ -782,6 +782,35 @@ export async function Deliveries({ scope, create, requestId, registered, paper =
     </>;
   }
 
+  if (admin && typeof query.informar === "string") {
+    const row = await db.delivery.findFirst({ where: { AND: [operationalDeliveryWhere(scope), { id: query.informar.slice(0, 120) }] },
+      include: { employee: { select: { name: true, registration: true } }, equipment: { select: { name: true } } } });
+    if (!row) notFound();
+    const contracts = await db.warehouse.findMany({ where: { companyId, contractNumber: { not: null }, ...contractStockWhere(scope), unit: unitsWhere(scope) },
+      select: { contractNumber: true, active: true, unit: { select: { name: true } } }, orderBy: { contractNumber: "asc" } });
+    const free = !row.warehouseId && !row.historicalContractId && !row.contractNumber;
+    return <>
+      <Heading title="Informar contrato" description="Ficha de papel sem contrato" action={<Link className="button" href={root}>Voltar ao histórico</Link>} />
+      <Editor title={`${row.equipment.name} · ${row.employee.name}`}>
+        <dl className="delivery-summary">
+          <div><dt>Matrícula</dt><dd>{row.employee.registration}</dd></div>
+          <div><dt>Data da entrega</dt><dd>{formatDay(row.deliveredAt)}</dd></div>
+          <div><dt>Quantidade</dt><dd>{row.quantity}</dd></div>
+          <div><dt>Contrato</dt><dd>{row.contractNumber ?? "Não informado"}</dd></div>
+        </dl>
+        {free ? <ActionForm action={assignDeliveryContract.bind(null, companyId, row.id)} label="Salvar contrato">
+          <label className="field">{contractNumberLabel}<select name="contractNumber" required defaultValue="">
+            <option value="">Selecione</option>
+            {contracts.map((contract) => <option key={contract.contractNumber} value={contract.contractNumber!}>
+              {contract.contractNumber} · {contract.unit.name}{contract.active ? "" : " (encerrado)"}</option>)}
+          </select></label>
+          <label className="field">Motivo<textarea name="note" rows={2} maxLength={500} required /></label>
+          <p><small>Só o contrato é preenchido. Colaborador, item, quantidade, data, recebimento e conferência não mudam.</small></p>
+        </ActionForm> : query.informado === "1" ? <p className="feedback success" role="status">Contrato informado.</p> :
+          <p className="empty">Esta entrega já tem contrato.</p>}
+      </Editor>
+    </>;
+  }
   if (operator && typeof query.devolver === "string") {
     return <DeliveryReturnDialog scope={scope} deliveryId={query.devolver.slice(0, 120)} back={returnBackPath(companyId, query.voltar)} />;
   }
@@ -1019,7 +1048,9 @@ export async function Deliveries({ scope, create, requestId, registered, paper =
         </div> : row.trackedUsage && !returnAction(row) ? "—" : null}
           {returnAction(row) && <div className="item-situation-action">{returnAction(row)}</div>}</>,
         row.proof ? <a className="text-action" href={`/comprovantes/${companyId}/${row.id}`}>Baixar</a> : "—",
-        ...(admin ? [row.conferenceRevision || row.receiptClosureReason ? "Registro preservado" : row.receipt?.verificationCode ? "Assinado" : <RowActions id={`delivery-actions-${row.id}`}
+        ...(admin ? [row.conferenceRevision || row.receiptClosureReason ? <>Registro preservado
+          {!row.warehouseId && !row.historicalContractId && !row.contractNumber && <><br />
+            <Link className="text-action" href={`${root}?informar=${encodeURIComponent(row.id)}`}>Informar contrato</Link></>}</> : row.receipt?.verificationCode ? "Assinado" : <RowActions id={`delivery-actions-${row.id}`}
           label={`Ações de ${row.equipment.name} para ${row.employee.name} em ${formatDay(row.deliveredAt)}`}>
           <Link className="text-action" href={`${root}?edit=${encodeURIComponent(row.id)}`}>Editar</Link>
           {row.returnedQuantity === 0 && row.replacedWithoutReturn === 0 && <Link className="text-action danger" href={`${root}?apagar=${encodeURIComponent(row.id)}`}>Apagar</Link>}

@@ -361,3 +361,31 @@ test("nome do colaborador é gravado em caixa alta, com acentos e espaços padro
       .toBe("JOÃO DA CONCEIÇÃO");
   } finally { await db.$disconnect(); }
 });
+
+test("administrador informa o contrato de ficha conferida sem contrato, sem alterar o resto do registro", async ({ page }) => {
+  test.setTimeout(60_000);
+  const db = testDb();
+  try {
+    const s = await seedScenario(db);
+    const admin = await createAdmin(db, companyId, s.tag);
+    const closed = await db.warehouse.create({ data: { companyId, unitId: s.unit.id, name: `Antigo ${s.tag}`, contractNumber: `ANT-${s.tag}`, active: false } });
+    const paper = await db.delivery.create({ data: { companyId, id: randomUUID(), employeeId: s.worker.id, equipmentId: s.scarce.item.id,
+      actorId: s.operator.id, quantity: 1, trackedUsage: false, deliveredAt: plusDays(todayInBrazil(), -200), conferenceRevision: 1,
+      conferenceAt: new Date(), receipt: { create: { actorId: s.operator.id, historical: true } } } });
+    await login(page, admin);
+    await page.goto(`/tsa/entregas?q=${encodeURIComponent(s.worker.registration)}`);
+    const row = page.getByRole("row").filter({ hasText: s.scarce.item.name });
+    await expect(row).toContainText("Registro preservado");
+    await row.getByRole("link", { name: "Informar contrato" }).click();
+    await page.locator('select[name="contractNumber"]').selectOption(`ANT-${s.tag}`);
+    await page.getByLabel("Motivo").fill("Atribuição por período.");
+    await page.getByRole("button", { name: "Salvar contrato" }).click();
+    await expect(page.getByRole("status")).toHaveText("Contrato informado.");
+    const after = await db.delivery.findUniqueOrThrow({ where: { companyId_id: { companyId, id: paper.id } } });
+    expect(after).toEqual({ ...paper, contractNumber: `ANT-${s.tag}`, historicalContractId: closed.id });
+    const event = await db.equipmentEvent.findFirstOrThrow({ where: { companyId, subjectId: paper.id, kind: "DELIVERY_CONTRACT_ASSIGNED" } });
+    expect(event.actorId).toBe(admin.id);
+    await page.goto(`/tsa/entregas?informar=${paper.id}`);
+    await expect(page.getByText("Esta entrega já tem contrato.")).toBeVisible();
+  } finally { await db.$disconnect(); }
+});
