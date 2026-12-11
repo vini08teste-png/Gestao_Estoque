@@ -208,6 +208,8 @@ async function Employees({ scope, edit, supervisorAccess, query, status, filters
                   links={admin ? current?.contractLinks ?? [] : undefined}
                   openRequests={Object.fromEntries(openRequests.map(({ contractId, _count }) => [contractId ?? withoutContractKey, _count]))} />
                 <TextField name="jobTitle" label="Função" value={current?.jobTitle} />
+                <label className="field">Data de admissão (opcional)<input type="date" name="admissionDate"
+                  defaultValue={current?.admissionDate ? current.admissionDate.toISOString().slice(0, 10) : ""} max={new Date().toISOString().slice(0, 10)} /></label>
               </div>
               <ActiveField active={current?.active} />
             </ActionForm>

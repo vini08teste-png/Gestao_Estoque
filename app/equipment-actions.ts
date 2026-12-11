@@ -21,6 +21,7 @@ import { text, type FormResult } from "@/lib/forms";
 import { finishSave } from "@/lib/form-navigation";
 import { planHistoryImport, readHistoryImport, type HistoryImportResult } from "@/lib/history-import";
 import { contractNumberLabel } from "@/lib/organization";
+import { isMeasureUnit } from "@/lib/measure-units";
 import { acceptanceCode, activeReceiptTerm, receiptHash, receiptPreview, receiptSeal, sealAvailable, type SignedReceipt } from "@/lib/receipt-signature";
 import { availableLotWhere } from "@/lib/stock-availability";
 
@@ -89,7 +90,13 @@ function equipmentValues(data: FormData) {
     certificate: category === "EPI" ? field(data, "certificate", "CA", 60) : null,
     caExpiresAt: category === "EPI" ? parseDay(text(data, "caExpiresAt")) : null,
     notes: field(data, "notes", "Observações", 500, true),
+    measureUnit: measureUnitValue(data),
   };
+}
+
+function measureUnitValue(data: FormData) {
+  const value = text(data, "measureUnit") || "UN";
+  return isMeasureUnit(value) ? value : invalid("Selecione a unidade de medida.");
 }
 
 async function resolveEquipment(tx: Prisma.TransactionClient, companyId: string, data: FormData, existingId: string | null) {

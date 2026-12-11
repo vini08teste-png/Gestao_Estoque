@@ -2,17 +2,19 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import type { ItemCategory } from "@/generated/prisma/enums";
+import { measureUnits } from "@/lib/measure-units";
 
 type Certificate = { name: string; manufacturer: string; reference: string; expires: string; status: string };
 const displayDay = (value: string) => value.split("-").reverse().join("/");
 
-export function ItemCategoryFields({ companyId, initial, certificate, expires, name, makerModel }: {
+export function ItemCategoryFields({ companyId, initial, certificate, expires, name, makerModel, measureUnit = "UN" }: {
   companyId: string;
   initial: ItemCategory;
   certificate?: string;
   expires?: string;
   name?: string;
   makerModel?: string;
+  measureUnit?: string;
 }) {
   const [category, setCategory] = useState(initial);
   const [pending, setPending] = useState(false);
@@ -129,5 +131,8 @@ export function ItemCategoryFields({ companyId, initial, certificate, expires, n
     <label className="field">Nome do item<input ref={nameInput} name="name" defaultValue={name} maxLength={120} required
       onBlur={({ currentTarget }) => { currentTarget.value = currentTarget.value.toLocaleUpperCase("pt-BR"); }} /></label>
     <label className="field">Fabricante e modelo<input ref={makerInput} name="makerModel" defaultValue={makerModel} maxLength={120} required /></label>
+    <label className="field">Unidade de medida<select name="measureUnit" defaultValue={measureUnit}>
+      {Object.entries(measureUnits).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+    </select></label>
   </>;
 }

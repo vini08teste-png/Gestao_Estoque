@@ -57,6 +57,7 @@ model Employee {
   department   String     @default("")
   contractId   String?
   jobTitle     String
+  admissionDate DateTime? @db.Date
   active       Boolean    @default(true)
   supervisorId String?
   company      Company    @relation(fields: [companyId], references: [id], onDelete: Restrict)
@@ -188,6 +189,8 @@ model Equipment {
   certificate String?
   caExpiresAt DateTime? @db.Date
   replacementDays Int?
+  /// Unidade de medida: UN, PAR, KIT, CJ, CX ou M (lib/measure-units.ts).
+  measureUnit String @default("UN")
   notes       String
   active      Boolean  @default(true)
   company     Company  @relation(fields: [companyId], references: [id], onDelete: Restrict)

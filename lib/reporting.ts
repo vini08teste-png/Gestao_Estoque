@@ -1,4 +1,5 @@
 import "server-only";
+import { measureUnitLabel } from "./measure-units";
 import type { Prisma } from "@/generated/prisma/client";
 import type { AccessScope } from "@/lib/auth";
 import { db } from "@/lib/db";
@@ -51,7 +52,7 @@ export const reportingUnits = (scope: AccessScope) => db.unit.findMany({
 
 export const reportingEmployees = (scope: AccessScope) => db.employee.findMany({
   where: employeesWhere(scope),
-  select: { id: true, name: true, registration: true, jobTitle: true, unitId: true, unit: { select: { name: true } } },
+  select: { id: true, name: true, registration: true, jobTitle: true, admissionDate: true, unitId: true, unit: { select: { name: true } } },
   orderBy: [{ name: "asc" }, { registration: "asc" }],
 });
 
@@ -159,7 +160,7 @@ async function deliveredItems(scope: AccessScope, filters: Filters, kind: Report
       id: true, deliveredAt: true, quantity: true, returnedQuantity: true, contractNumber: true,
       receiptClosureReason: true, conferenceAt: true, conferenceMissing: true, trackedUsage: true,
       employee: { select: { name: true, registration: true, unit: { select: { name: true } } } },
-      equipment: { select: { name: true, certificate: true } },
+      equipment: { select: { name: true, certificate: true, measureUnit: true } },
       stock: { select: { warehouse: { select: { contractNumber: true, unit: { select: { name: true } } } } } },
       historicalContract: { select: { unit: { select: { name: true } } } },
       receipt: { select: { historical: true, verificationCode: true, confirmedAt: true, acceptance: { select: { code: true, confirmedAt: true } } } },
@@ -174,7 +175,7 @@ function deliveryCells(row: Awaited<ReturnType<typeof deliveredItems>>[number]) 
   const dates = [...new Set([...row.returns, ...row.independentReturns].sort((a, b) => a.returnedAt.getTime() - b.returnedAt.getTime())
     .map(({ returnedAt }) => formatDay(returnedAt)))];
   const contractNumber = row.contractNumber ?? row.stock?.warehouse.contractNumber ?? "";
-  return [row.quantity, "", row.equipment.name, row.equipment.certificate ?? "", contractNumber, formatDay(row.deliveredAt), dates.join("\n")] as const;
+  return [row.quantity, measureUnitLabel(row.equipment.measureUnit), row.equipment.name, row.equipment.certificate ?? "", contractNumber, formatDay(row.deliveredAt), dates.join("\n")] as const;
 }
 
 const dateTimeBrazil = new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", dateStyle: "short", timeStyle: "short" });

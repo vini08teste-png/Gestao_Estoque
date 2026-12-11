@@ -141,7 +141,7 @@ export async function Catalog({ scope, edit }: { scope: AccessScope; edit: strin
     {edit ? <Editor title={item ? "Editar item" : "Novo item"}>
       <ActionForm key={edit} action={saveEquipment.bind(null, companyId, item?.id ?? null)} continueLabel="Salvar e continuar" reset={!item}>
         <div className="form-grid">
-          <ItemCategoryFields companyId={companyId} initial={item?.category ?? "EPI"} name={item?.name} makerModel={item?.makerModel}
+          <ItemCategoryFields companyId={companyId} initial={item?.category ?? "EPI"} name={item?.name} makerModel={item?.makerModel} measureUnit={item?.measureUnit}
             certificate={item?.certificate ?? undefined}
             expires={item?.caExpiresAt ? inputDay(item.caExpiresAt) : undefined} />
         </div>
