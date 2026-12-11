@@ -127,18 +127,31 @@ export async function endSession() {
   (await cookies()).set(cookieName, "", { httpOnly: true, secure, sameSite: "lax", path: "/", maxAge: 0 });
 }
 
-export async function allowLogin(email: string) {
+const loginLimit = 10;
+const loginWindow = 15 * 60 * 1000;
+/** Chave do contador de tentativas (o e-mail ou a troca de senha de uma conta), guardada como hash. */
+export const loginAttemptKey = (value: string) => digest(value);
+
+/** Bloqueia após 10 tentativas ERRADAS em 15 minutos. Tentativas certas não contam. */
+export async function loginBlocked(value: string) {
+  const row = await db.loginAttempt.findUnique({ where: { key: loginAttemptKey(value) }, select: { startedAt: true, attempts: true } });
+  return Boolean(row && row.startedAt > new Date(Date.now() - loginWindow) && row.attempts >= loginLimit);
+}
+
+export async function recordLoginFailure(value: string) {
   const now = new Date();
-  const cutoff = new Date(now.getTime() - 15 * 60 * 1000);
-  const key = digest(email);
-  const [result] = await db.$queryRaw<{ attempts: number }[]>`
+  const cutoff = new Date(now.getTime() - loginWindow);
+  const key = loginAttemptKey(value);
+  await db.$executeRaw`
     INSERT INTO "LoginAttempt" ("key", "startedAt", "attempts") VALUES (${key}, ${now}, 1)
     ON CONFLICT ("key") DO UPDATE SET
       "attempts" = CASE WHEN "LoginAttempt"."startedAt" <= ${cutoff} THEN 1
-                        ELSE LEAST("LoginAttempt"."attempts" + 1, 11) END,
+                        ELSE LEAST("LoginAttempt"."attempts" + 1, ${loginLimit + 1}) END,
       "startedAt" = CASE WHEN "LoginAttempt"."startedAt" <= ${cutoff} THEN ${now}
                          ELSE "LoginAttempt"."startedAt" END
-    RETURNING "attempts"
   `;
-  return result.attempts <= 10;
+}
+
+export async function clearLoginFailures(value: string) {
+  await db.loginAttempt.deleteMany({ where: { key: loginAttemptKey(value) } });
 }

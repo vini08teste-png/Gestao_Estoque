@@ -416,3 +416,47 @@ test("unidade de medida do item aparece na ficha individual", async ({ page }) =
     await expect(row.locator('[data-column="Unidade de medida"]')).toHaveText("Par");
   } finally { await db.$disconnect(); }
 });
+
+test("login: só tentativas erradas bloqueiam e a senha temporária libera na hora", async ({ page }) => {
+  test.setTimeout(300_000);
+  const db = testDb();
+  try {
+    const s = await seedScenario(db);
+    const admin = await createAdmin(db, companyId, s.tag);
+    const attempt = async (password: string) => {
+      await page.goto("/login");
+      await page.getByLabel("E-mail").fill(s.employeeAccount.email);
+      await page.getByLabel("Senha", { exact: true }).fill(password);
+      await page.getByRole("button", { name: "Entrar", exact: true }).click();
+    };
+    // Logins certos seguidos não bloqueiam.
+    for (let i = 0; i < 11; i++) {
+      await attempt(s.employeeAccount.password);
+      await expect(page).toHaveURL(/\/tsa$/, { timeout: 15_000 });
+      await page.context().clearCookies();
+    }
+    // Dez tentativas erradas bloqueiam, até com a senha certa.
+    for (let i = 0; i < 10; i++) {
+      await attempt("senha-errada-123");
+      await expect(page.getByText("Não foi possível entrar")).toBeVisible();
+    }
+    await attempt(s.employeeAccount.password);
+    await expect(page.getByText("Não foi possível entrar")).toBeVisible();
+    // O administrador define uma senha temporária: o bloqueio sai na hora.
+    await login(page, admin);
+    await page.goto(`/tsa/usuarios?edit=${s.employeeAccount.id}`);
+    await page.getByText("Redefinir senha", { exact: true }).first().click();
+    await page.getByLabel("Nova senha temporária").fill("Temporaria-2026");
+    await page.getByRole("button", { name: "Redefinir senha" }).click();
+    await expect.poll(async () => (await db.user.findUniqueOrThrow({ where: { id: s.employeeAccount.id } })).mustChangePassword).toBe(true);
+    await page.context().clearCookies();
+    await attempt("Temporaria-2026");
+    await expect(page).toHaveURL(/\/conta\/senha/, { timeout: 15_000 });
+    await page.locator('input[name="currentPassword"]').fill("Temporaria-2026");
+    await page.locator('input[name="password"]').fill("Definitiva-2026");
+    await page.locator('input[name="confirmation"]').fill("Definitiva-2026");
+    await page.getByRole("button", { name: "Salvar nova senha" }).click();
+    await expect(page).not.toHaveURL(/\/conta\/senha/, { timeout: 15_000 });
+    expect((await db.user.findUniqueOrThrow({ where: { id: s.employeeAccount.id } })).mustChangePassword).toBe(false);
+  } finally { await db.$disconnect(); }
+});

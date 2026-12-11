@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { notFound, redirect } from "next/navigation";
 import { Prisma } from "@/generated/prisma/client";
-import { canAdminister, requireScope, type AccessScope } from "@/lib/auth";
+import { canAdminister, loginAttemptKey, requireScope, type AccessScope } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { canAddEmployees, canGrantSupervisorAccess, employeeHasDependencies, employeeRemovalSelect, employeesWhere, managedContracts, unitsWhere } from "@/lib/directory";
 import { emailAddress, text, validEmail, type FormResult, personName } from "@/lib/forms";
@@ -414,7 +414,7 @@ export async function resetUserPassword(companyId: string, userId: string, _: Fo
     const password = data.get("temporaryPassword");
     if (typeof password !== "string" || !validPassword(password)) throw new FormError(`Informe uma senha temporária de ${passwordLengthText} caracteres.`);
     const target = await tx.user.findUnique({
-      where: { id: userId }, select: { scopes: { select: { companyId: true } }, passwordHash: true },
+      where: { id: userId }, select: { email: true, scopes: { select: { companyId: true } }, passwordHash: true },
     });
     if (!target?.scopes.some((scope) => scope.companyId === companyId)) throw new FormError("Conta indisponível nesta empresa.");
     const administered = await tx.userScope.count({
@@ -425,5 +425,7 @@ export async function resetUserPassword(companyId: string, userId: string, _: Fo
     const passwordHash = await hashPassword(password);
     await tx.user.update({ where: { id: userId }, data: { passwordHash, mustChangePassword: true } });
     await tx.session.deleteMany({ where: { userId } });
+    // A senha temporária libera na hora o bloqueio por tentativas erradas.
+    await tx.loginAttempt.deleteMany({ where: { key: { in: [loginAttemptKey(target.email), loginAttemptKey(`password-change:${userId}`)] } } });
   });
 }
