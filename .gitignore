@@ -11,3 +11,13 @@ playwright-report/
 .vercel
 /ui-ux-2.0/
 prints-sistema/
+# Material de apoio fora do repositório (fica só na máquina)
+/README.md
+/GUIA_CODEX.md
+/docs/
+/prototype/
+/work/
+/outputs/
+/*.zip
+/*.pdf
+/*.png
