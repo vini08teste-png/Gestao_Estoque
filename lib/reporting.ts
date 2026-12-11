@@ -52,7 +52,7 @@ export const reportingUnits = (scope: AccessScope) => db.unit.findMany({
 
 export const reportingEmployees = (scope: AccessScope) => db.employee.findMany({
   where: employeesWhere(scope),
-  select: { id: true, name: true, registration: true, jobTitle: true, admissionDate: true, unitId: true, unit: { select: { name: true } } },
+  select: { id: true, name: true, registration: true, jobTitle: true, unitId: true, unit: { select: { name: true } } },
   orderBy: [{ name: "asc" }, { registration: "asc" }],
 });
 

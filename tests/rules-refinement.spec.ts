@@ -390,7 +390,7 @@ test("administrador informa o contrato de ficha conferida sem contrato, sem alte
   } finally { await db.$disconnect(); }
 });
 
-test("unidade de medida do item e data de admissão aparecem na ficha individual", async ({ page }) => {
+test("unidade de medida do item aparece na ficha individual", async ({ page }) => {
   test.setTimeout(60_000);
   const db = testDb();
   try {
@@ -409,21 +409,9 @@ test("unidade de medida do item e data de admissão aparecem na ficha individual
     await page.getByRole("button", { name: "Salvar", exact: true }).click();
     await expect.poll(async () => (await db.equipment.findUniqueOrThrow({ where: { companyId_id: { companyId, id: s.scarce.item.id } } })).measureUnit).toBe("PAR");
 
-    // Colaborador: data de admissão (futura é recusada).
-    await page.goto(`/tsa/colaboradores?edit=${s.worker.id}`);
-    const admission = page.getByLabel("Data de admissão (opcional)");
-    await admission.evaluate((input: HTMLInputElement) => input.removeAttribute("max"));
-    await admission.fill(inputDay(plusDays(todayInBrazil(), 5)));
-    await page.getByRole("button", { name: "Salvar", exact: true }).click();
-    await expect(page.locator("form").getByRole("alert")).toContainText("não pode ser futura");
-    await admission.fill("2025-03-11");
-    await page.getByRole("button", { name: "Salvar", exact: true }).click();
-    await expect(page).toHaveURL(/\/tsa\/colaboradores$/);
-    expect((await db.employee.findUniqueOrThrow({ where: { companyId_id: { companyId, id: s.worker.id } } })).admissionDate).toEqual(new Date("2025-03-11"));
-
     // Ficha individual.
     await page.goto(`/tsa/relatorios?tipo=ficha&colaborador=${s.worker.id}`);
-    await expect(page.locator(".epi-sheet-data")).toContainText("11/03/2025");
+    await expect(page.locator(".epi-sheet-data")).not.toContainText("Admissão");
     const row = page.getByRole("row").filter({ hasText: s.scarce.item.name });
     await expect(row.locator('[data-column="Unidade de medida"]')).toHaveText("Par");
   } finally { await db.$disconnect(); }

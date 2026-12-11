@@ -149,16 +149,6 @@ async function cancelRequestsOfRemovedContracts(tx: Prisma.TransactionClient, co
 const cancelRequestsOfDeactivation = (tx: Prisma.TransactionClient, companyId: string, actor: string, employeeId: string) =>
   cancelOpenRequests(tx, companyId, actor, employeeId, {}, deactivationCancellation, { deactivation: true });
 
-/** Data de admissão opcional: vazia limpa o campo; não pode ser futura. */
-function admissionDate(data: FormData) {
-  const raw = text(data, "admissionDate");
-  if (!raw) return null;
-  const date = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? new Date(`${raw}T00:00:00Z`) : null;
-  if (!date || Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== raw) throw new FormError("Informe uma data de admissão válida.");
-  if (date > new Date()) throw new FormError("A data de admissão não pode ser futura.");
-  return date;
-}
-
 export async function saveEmployee(companyId: string, id: string | null, _: FormResult, data: FormData) {
   let cancelledRequests = 0;
   const result = await save(companyId, async (tx, actor, scope) => {
@@ -176,7 +166,6 @@ export async function saveEmployee(companyId: string, id: string | null, _: Form
       registration: required(data, "registration", "a matrícula", 32).toUpperCase(),
       name: personName(required(data, "name", "o nome")),
       jobTitle: required(data, "jobTitle", "a função"),
-      ...(data.has("admissionDate") && { admissionDate: admissionDate(data) }),
       active: data.get("active") === "on",
     };
     const unit = await tx.unit.findFirst({ where: { AND: [unitsWhere(scope), { id: unitId }] } });

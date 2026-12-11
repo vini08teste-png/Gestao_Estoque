@@ -502,7 +502,6 @@ export async function Reports({ scope, query }: { scope: AccessScope; query: Que
       <dl className="epi-sheet-data">
         {[
           ["Colaborador", employee.name], ["Matrícula", employee.registration], ["Função", employee.jobTitle],
-          ["Admissão", employee.admissionDate ? formatDay(employee.admissionDate) : "Não informada"],
           ["Unidade", employee.unit.name], ["Período", period],
         ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
       </dl>
