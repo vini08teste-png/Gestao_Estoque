@@ -103,6 +103,10 @@ test("catálogo de itens: só o colaborador vê, com foto, busca e pedido já co
       sha256: createHash("sha256").update(content).digest("hex") } });
     await db.equipmentRequest.create({ data: { companyId, id: randomUUID(), employeeId: s.worker.id, unitId: s.unit.id, equipmentId: item.id,
       quantity: 1, reason: "Pedido com foto do item", status: "WAITING_DELIVERY" } });
+    // Um EPI com CA e validade, para a busca por CA no pedido.
+    const ca = String(700000 + Math.floor(Math.random() * 99999));
+    await db.equipment.update({ where: { companyId_id: { companyId, id: s.scarce.item.id } },
+      data: { category: "EPI", certificate: ca, caExpiresAt: new Date("2031-05-20T00:00:00Z") } });
     await login(page, s.employeeAccount);
     // Nos cartões de pedido, a foto do item fica no lugar do ícone.
     await page.goto("/tsa/minhas-solicitacoes");
@@ -119,7 +123,20 @@ test("catálogo de itens: só o colaborador vê, com foto, busca e pedido já co
     await expect(card.getByRole("img", { name: `Foto de ${item.name}` })).toHaveAttribute("src", new RegExp(`/fotos-de-itens/tsa/${item.id}\\?v=`));
     await card.getByRole("link", { name: `Solicitar ${item.name}` }).click();
     await expect(page).toHaveURL(/minhas-solicitacoes\?edit=novo&item=/);
-    await expect(page.locator("select[name=equipment]")).toHaveValue(item.id);
+    // O item vem escolhido e a lista fechada; "Trocar item" reabre a lista, que mostra CA e validade e busca pelo CA.
+    const picker = page.getByRole("group", { name: "Item", exact: true });
+    await expect(page.locator(`input[name=equipment][value="${item.id}"]`)).toBeChecked();
+    await expect(picker.locator(".request-item-option")).toHaveCount(1);
+    await picker.getByRole("button", { name: "Trocar item" }).click();
+    await page.getByRole("searchbox", { name: "Buscar item" }).fill(`CA${ca}`);
+    await expect(picker.getByRole("status")).toContainText("encontrado");
+    const option = picker.locator(".request-item-option").filter({ hasText: s.scarce.item.name });
+    await expect(option).toContainText(`CA ${ca}`);
+    await expect(option).toContainText(/válido até \d{2}\/\d{2}\/2031/);
+    await option.locator("input[name=equipment]").check();
+    await expect(page.locator(`input[name=equipment][value="${s.scarce.item.id}"]`)).toBeChecked();
+    await expect(picker.locator(".request-item-option")).toHaveCount(1);
+    await expect(picker.getByRole("button", { name: "Trocar item" })).toBeVisible();
     // Gestão e estoque usam o Cadastro de itens; o catálogo é só do colaborador.
     await page.locator(".sidebar").getByRole("button", { name: "Sair" }).click();
     await expect(page).toHaveURL(/\/login$/);

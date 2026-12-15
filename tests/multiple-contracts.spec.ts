@@ -51,7 +51,7 @@ test("contratos separam a atuação do R.O. dos vínculos como colaborador", asy
     await expect(worker.getByLabel("Contrato")).toHaveValue("");
     await expect(worker.getByLabel("Contrato").locator(`option[value="${siblingWarehouse.id}"]`)).toHaveCount(0);
     await worker.getByLabel("Contrato").selectOption(otherWarehouse.id);
-    await worker.getByLabel("Item", { exact: true }).selectOption(scenario.hidden.item.id);
+    await worker.locator(`input[name=equipment][value="${scenario.hidden.item.id}"]`).check();
     await worker.getByLabel("Quantidade").fill("1");
     const reason = `Pedido no contrato alternativo ${scenario.tag}`;
     await worker.getByLabel("Motivo").fill(reason);

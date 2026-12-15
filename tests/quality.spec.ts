@@ -302,7 +302,7 @@ test("perfil Gerência rejeita um pedido com justificativa e aprova outro para e
   await signIn(page, scenario.employeeAccount);
   for (const reason of ["Pedido para rejeição", "Pedido para entrega"]) {
     await page.goto("/tsa/minhas-solicitacoes?edit=novo");
-    await page.getByLabel("Item", { exact: true }).selectOption(scenario.uniform.item.id);
+    await page.locator(`input[name=equipment][value="${scenario.uniform.item.id}"]`).check();
     await page.getByLabel("Quantidade").fill("1");
     await page.getByLabel("Motivo").fill(reason);
     await page.getByRole("button", { name: "Enviar solicitação" }).click();
@@ -437,10 +437,10 @@ test("login e resumo pessoal são navegáveis por teclado e em tela estreita", a
   await expect(page.getByRole("heading", { name: "Meus equipamentos" })).toBeVisible();
   await checkAccessibility();
   await page.goto("/tsa/minhas-solicitacoes?edit=novo");
-  await expect(page.getByRole("combobox", { name: "Item", exact: true })).toBeVisible();
+  await expect(page.getByRole("group", { name: "Item", exact: true })).toBeVisible();
   await checkAccessibility();
-  await page.getByRole("searchbox", { name: "Buscar no catálogo" }).fill("zzzz sem correspondência");
-  await expect(page.getByRole("combobox", { name: "Item", exact: true })).toHaveText("Nenhum item encontrado");
+  await page.getByRole("searchbox", { name: "Buscar item" }).fill("zzzz sem correspondência");
+  await expect(page.getByRole("group", { name: "Item", exact: true })).toContainText("Nenhum item encontrado");
   await page.getByRole("button", { name: "Não encontrei o item" }).click();
   await expect(page.getByLabel("Qual item você precisa?")).toBeVisible();
 });
@@ -586,7 +586,7 @@ test("pedidos vão direto para atendimento e os perfis operacionais veem o saldo
   await signIn(page, scenario.employeeAccount);
   for (const [quantity, reason] of [["1", "Pedido com saldo"], ["8", "Pedido sem saldo suficiente"]]) {
     await page.goto("/tsa/minhas-solicitacoes?edit=novo");
-    await page.getByLabel("Item", { exact: true }).selectOption(scenario.uniform.item.id);
+    await page.locator(`input[name=equipment][value="${scenario.uniform.item.id}"]`).check();
     await page.getByLabel("Quantidade").fill(quantity);
     await page.getByLabel("Motivo").fill(reason);
     await page.getByRole("button", { name: "Enviar solicitação" }).click();

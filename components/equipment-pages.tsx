@@ -16,7 +16,7 @@ import { DeliveryProofField } from "@/components/delivery-proof-field";
 import { ItemPhotoField } from "@/components/item-photo-field";
 import { EquipmentPicker } from "@/components/equipment-picker";
 import { ItemCategoryFields } from "@/components/item-category-fields";
-import { RequestEquipmentField } from "@/components/request-equipment-field";
+import { RequestEquipmentField, type RequestOption } from "@/components/request-equipment-field";
 import { RowActions } from "@/components/row-actions";
 import { ReplacementDialog } from "@/components/replacement-dialog";
 import { Validity } from "@/components/validity";
@@ -470,16 +470,24 @@ export async function Requests({ scope, edit, status, sent, queue = "", personal
   if (edit === "novo") {
     if (!own) notFound();
     const [equipment, contracts] = await Promise.all([
-      db.equipment.findMany({ where: { companyId, active: true }, orderBy: { name: "asc" } }),
+      db.equipment.findMany({ where: { companyId, active: true }, orderBy: { name: "asc" },
+        select: { id: true, name: true, certificate: true, caExpiresAt: true, makerModel: true, photo: { select: { sha256: true } } } }),
       db.warehouse.findMany({ where: { companyId, ...employeeContractsWhere(scope.employee!), active: true, unit: { active: true } },
         include: { unit: { select: { name: true } } }, orderBy: { name: "asc" } }),
     ]);
+    const today = todayInBrazil();
+    // Só o que a tela precisa (nome, CA, validade, fabricante e foto) vai para o navegador.
+    const requestOptions = equipment.map((row): RequestOption => ({
+      id: row.id, name: row.name, certificate: row.certificate, maker: row.makerModel.trim() || null,
+      validUntil: row.caExpiresAt ? formatDay(row.caExpiresAt) : null, expired: row.caExpiresAt ? row.caExpiresAt < today : false,
+      photo: itemPhotoUrl(companyId, row),
+    }));
     return <>
       <Heading title="Solicitar item" action={<Link className="button" href={root}>Voltar a meus pedidos</Link>} />
       <Editor title="Dados da solicitação">{contracts.length ? <ActionForm action={openRequest.bind(null, companyId, randomUUID())} label="Enviar solicitação">
         <Choose label="Contrato" name="contract" selected={contracts.length === 1 ? contracts[0].id : ""}
           values={contracts.map((contract) => ({ id: contract.id, name: `${stockContractLabel(contract)} · ${contract.unit.name}` }))} />
-        <RequestEquipmentField options={equipment} selected={item} />
+        <RequestEquipmentField options={requestOptions} selected={item} />
         {quantityField}
         <label className="field">Motivo<textarea name="reason" required maxLength={500} rows={3} /></label>
       </ActionForm> : <p className="empty">Peça à administração para vincular um contrato ativo ao seu cadastro.</p>}</Editor>

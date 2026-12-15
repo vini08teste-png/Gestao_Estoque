@@ -1,34 +1,84 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import { Icon } from "@/components/icon";
 
-export function RequestEquipmentField({ options, selected = "" }: { options: { id: string; name: string }[]; selected?: string }) {
+/** Item que o colaborador pode pedir, já com os textos prontos (CA, validade e foto) vindos do servidor. */
+export type RequestOption = {
+  id: string; name: string; certificate: string | null; validUntil: string | null; expired: boolean; maker: string | null; photo?: string;
+};
+
+const normalize = (value: string) => value.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLocaleLowerCase("pt-BR").replace(/\s+/g, " ").trim();
+
+export function RequestEquipmentField({ options, selected = "" }: { options: RequestOption[]; selected?: string }) {
   // "selected" vem do Catálogo de itens ("Solicitar este item"); só vale se o item estiver na lista.
-  const [choice, setChoice] = useState(options.length ? options.some(({ id }) => id === selected) ? selected : "" : "__other");
+  const preselected = options.some(({ id }) => id === selected);
+  const [choice, setChoice] = useState(options.length ? preselected ? selected : "" : "__other");
+  // Depois de escolher, a lista fecha e mostra só o item escolhido (com "Trocar item"): o formulário fica curto.
+  const [picking, setPicking] = useState(!preselected);
   const [query, setQuery] = useState("");
-  const itemId = useId();
-  const normalize = (value: string) => value.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLocaleLowerCase("pt-BR").trim();
-  const search = normalize(query);
-  const matching = options.filter(({ id, name }) => id === choice || normalize(name).includes(search));
+  const searchId = useId();
+  const legendId = useId();
+  const list = useRef<HTMLDivElement>(null);
+  const reopened = useRef(false);
+  // "CA28011" vira "ca 28011". Cada palavra digitada precisa casar com o começo de uma palavra do item
+  // (nome, fabricante ou CA): "luva" acha LUVA, mas não "Marluvas"; "280" acha o CA 28011.
+  const search = normalize(query).replace(/\bca(?=\d)/g, "ca ");
+  const terms = search ? search.split(" ") : [];
+  const matches = (option: RequestOption) => {
+    const words = normalize(`${option.name} ${option.maker ?? ""} ${option.certificate ? `ca ${option.certificate}` : "sem ca"}`).split(/[\s\-/.,()]+/);
+    return terms.every((term) => words.some((word) => word.startsWith(term)));
+  };
+  // O item já escolhido continua na lista mesmo fora da busca.
+  const shown = picking ? options.filter((option) => option.id === choice || matches(option)) : options.filter(({ id }) => id === choice);
   const other = choice === "__other";
+
+  // Ao reabrir a lista ("Trocar item"), o item escolhido fica à vista e recebe o foco.
+  useEffect(() => {
+    if (!picking || !reopened.current) return;
+    reopened.current = false;
+    const box = list.current;
+    const checked = box?.querySelector<HTMLInputElement>("input:checked");
+    const card = checked?.closest<HTMLElement>(".request-item-option");
+    if (box && card && box.scrollHeight > box.clientHeight) box.scrollTop = card.offsetTop - box.offsetTop - 8;
+    checked?.focus({ preventScroll: box ? box.scrollHeight > box.clientHeight : false });
+  }, [picking]);
+
+  if (other) return <>
+    <input type="hidden" name="equipment" value="__other" />
+    <label className="field">Qual item você precisa?
+      <input name="requestedItem" maxLength={160} placeholder="Ex.: Protetor facial para esmerilhamento" required />
+    </label>
+    {options.length > 0 && <button className="text-action catalog-alternative" type="button" onClick={() => setChoice("")}>Voltar ao catálogo</button>}
+  </>;
+
   return <>
-    {!other && <label className="field">Buscar no catálogo
-      <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Ex.: luva ou uniforme" />
-    </label>}
-    {!other && <div className="field">
-      <label htmlFor={itemId}>Item</label>
-      <select id={itemId} name="equipment" value={choice} onChange={(event) => setChoice(event.target.value)} required>
-        <option value="">{matching.length ? "Selecione um item" : "Nenhum item encontrado"}</option>
-        {matching.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
-      </select>
-      <button className="text-action catalog-alternative" type="button" onClick={() => setChoice("__other")}>Não encontrei o item</button>
+    {picking && <div className="field">
+      <label htmlFor={searchId}>Buscar item</label>
+      <input id={searchId} type="search" value={query} onChange={(event) => setQuery(event.target.value)}
+        placeholder="Nome, CA ou fabricante (ex.: luva ou 28011)" autoComplete="off" />
     </div>}
-    {other && <>
-      <input type="hidden" name="equipment" value="__other" />
-      <label className="field">Qual item você precisa?
-        <input name="requestedItem" maxLength={160} placeholder="Ex.: Protetor facial para esmerilhamento" required />
-      </label>
-      {options.length > 0 && <button className="text-action catalog-alternative" type="button" onClick={() => setChoice("")}>Voltar ao catálogo</button>}
-    </>}
+    <fieldset className="request-items">
+      <legend id={legendId}>Item</legend>
+      {picking && <p className="request-item-count" role="status">
+        {search ? `${shown.length} ${shown.length === 1 ? "item encontrado" : "itens encontrados"}` : `${options.length} ${options.length === 1 ? "item" : "itens"} no catálogo`}
+      </p>}
+      {shown.length ? <div className={picking ? "request-item-list" : "request-item-list chosen"} ref={list}>
+        {shown.map((option) => <label key={option.id} className="request-item-option"
+          // Toque ou clique escolhe e fecha a lista. Pelo teclado (setas), só marca: a lista continua aberta.
+          onClick={(event) => { if (picking && event.detail > 0) { setChoice(option.id); setPicking(false); } }}>
+          <input type="radio" name="equipment" value={option.id} checked={choice === option.id} onChange={() => setChoice(option.id)} required />
+          <span className="request-item-thumb">{option.photo ? <img src={option.photo} alt="" loading="lazy" /> : <Icon name="shield" />}</span>
+          <span className="request-item-text">
+            <strong>{option.name}</strong>
+            <span>{option.certificate ? <>CA <b>{option.certificate}</b>{option.validUntil && <> · válido até {option.validUntil}</>}</> : "Sem CA"}
+              {option.expired && <> <span className="badge deadline-danger">CA vencido</span></>}</span>
+            {option.maker && <span className="request-item-maker">{option.maker}</span>}
+          </span>
+        </label>)}
+      </div> : <p className="request-item-empty">Nenhum item encontrado. Tente outra palavra ou o número do CA.</p>}
+      {picking ? <button className="text-action catalog-alternative" type="button" onClick={() => setChoice("__other")}>Não encontrei o item</button> :
+        <button className="button request-item-change" type="button" onClick={() => { reopened.current = true; setQuery(""); setPicking(true); }}>Trocar item</button>}
+    </fieldset>
   </>;
 }

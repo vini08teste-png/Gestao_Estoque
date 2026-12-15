@@ -288,6 +288,35 @@ button:disabled { cursor: wait; opacity: .68; }
 .proof-camera video { width: min(100%, 420px); min-height: 100px; border-radius: 8px; background: var(--sidebar); }
 .personal-equipment-card.awaiting-receipt { scroll-margin-top: 16px; }
 .catalog-alternative { justify-self: start; cursor: pointer; padding: 6px 0; }
+/* Pedido: escolha do item em cartões (foto, nome, CA, validade e fabricante), com busca por nome, CA ou fabricante. */
+.request-items { display: grid; gap: 6px; min-width: 0; }
+.request-items legend { margin-bottom: 4px; font-size: .875rem; font-weight: 650; }
+.request-item-count, .request-item-empty { color: var(--muted); font-size: .8125rem; }
+.request-item-empty { padding: 14px 12px; border: 1px dashed var(--line); border-radius: var(--radius-control); }
+.request-item-list { display: grid; gap: 6px; max-height: 360px; overflow-y: auto; padding: 2px; border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--canvas); overscroll-behavior: contain; }
+.request-item-option { display: grid; grid-template-columns: auto 48px minmax(0, 1fr); align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid transparent; border-radius: 8px; background: var(--surface); cursor: pointer; }
+.request-item-option:hover { border-color: var(--control-line); }
+.request-item-option:has(input:checked) { border-color: var(--brand); background: var(--brand-tint); box-shadow: inset 3px 0 0 var(--brand); }
+.request-item-option:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 1px; }
+.request-item-option input { width: 18px; height: 18px; margin: 0; accent-color: var(--brand); }
+.request-item-option input:focus-visible { outline: none; }
+.request-item-thumb { display: grid; place-items: center; width: 48px; height: 48px; overflow: hidden; border: 1px solid var(--line); border-radius: 6px; background: #fff; color: var(--brand); }
+.request-item-thumb img { width: 100%; height: 100%; padding: 3px; object-fit: contain; }
+.request-item-thumb .app-icon { font-size: 22px; opacity: .45; }
+.request-item-text { display: grid; gap: 1px; min-width: 0; font-size: .8125rem; font-weight: 400; color: var(--text); }
+.request-item-text strong { font-size: .875rem; font-weight: 700; overflow-wrap: anywhere; }
+.request-item-text b { font-weight: 700; }
+.request-item-text .badge { margin-left: 4px; vertical-align: 1px; }
+.request-item-maker { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Item escolhido: a lista fecha e fica só o cartão dele, com "Trocar item". */
+.request-item-list.chosen { max-height: none; overflow: visible; padding: 0; border: 0; background: none; }
+.request-item-change { justify-self: start; }
+@media (max-width: 740px) {
+  /* No celular a lista rola junto com a página (sem rolagem dentro da rolagem). */
+  .request-item-list { max-height: none; overflow: visible; }
+  .request-item-option { padding: 10px; }
+  .request-item-change { width: 100%; justify-content: center; }
+}
 .request-list, .team-list { display: grid; gap: 10px; }
 .request-card { padding: 14px 16px; min-width: 0; }
 .request-card-main { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 10px; }
