@@ -12,7 +12,7 @@ import { attachmentLimit, replacementPhotoTypes } from "@/lib/attachment-limits"
 import { db } from "@/lib/db";
 import { canCloseContract, canTransferStock, contractPending, operatingContracts } from "@/lib/contract-operations";
 import { contractStockWhere, employeeContractsWhere, employeesWhere, managedContracts, unitsWhere } from "@/lib/directory";
-import { canCloseReceipt, canSetContractMinimum, canSetStockMinimum, deliveryCorrectionFields, handlesStock, hasPersonalEquipment, operationalDeliveryWhere, ownEmployeeId, requestWhere } from "@/lib/equipment-access";
+import { canCloseReceipt, canEditEquipment, canSetContractMinimum, canSetStockMinimum, deliveryCorrectionFields, handlesStock, hasPersonalEquipment, operationalDeliveryWhere, ownEmployeeId, requestWhere } from "@/lib/equipment-access";
 import { brazilDay, jobTitleKey, receiptClosureReasons, remainingItemQuantity, replacementReason, retirementLabels, todayInBrazil } from "@/lib/equipment";
 import { closedContractReturn, deliveryOriginLot } from "@/lib/delivery-returns";
 import { isTreatmentGroup, treatmentGroups, treatmentToken, treatmentWhere } from "@/lib/request-treatment";
@@ -118,7 +118,7 @@ async function resolveEquipment(tx: Prisma.TransactionClient, companyId: string,
 }
 
 export async function saveEquipment(companyId: string, id: string | null, _: FormResult, data: FormData) {
-  const result = await mutate(companyId, id ? canAdminister : handlesStock, async (tx) => {
+  const result = await mutate(companyId, id ? canEditEquipment : handlesStock, async (tx) => {
     const values = { ...equipmentValues(data), active: data.get("active") === "on" };
     // Foto do item (tirada no celular, arquivo ou imagem colada do Google), já reduzida no navegador.
     const photo = await readAttachment(data, "itemPhoto");

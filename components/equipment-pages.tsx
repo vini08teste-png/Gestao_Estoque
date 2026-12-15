@@ -28,7 +28,7 @@ import { canAdminister, type AccessScope } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { canCloseContract, canTransferStock } from "@/lib/contract-operations";
 import { contractStockWhere, employeeContractsWhere, employeesWhere, managedContracts, unitsWhere } from "@/lib/directory";
-import { canCloseReceipt, canSetStockMinimum, deliveriesAwaitingReceipt, deliveryCorrectionFields, handlesStock, hasPersonalEquipment, operationalDeliveryWhere, ownEmployeeId, personalDeliveryWhere, requestWhere } from "@/lib/equipment-access";
+import { canCloseReceipt, canEditEquipment, canSetStockMinimum, deliveriesAwaitingReceipt, deliveryCorrectionFields, handlesStock, hasPersonalEquipment, operationalDeliveryWhere, ownEmployeeId, personalDeliveryWhere, requestWhere } from "@/lib/equipment-access";
 import { administrativelyClosedReceipt, brazilDay, caText, formatDay, inputDay, itemsInUse, plusDays, receiptClosureReasons, remainingItemQuantity, requestLabels, retirementLabels, todayInBrazil, itemPhotoUrl } from "@/lib/equipment";
 import { contractNumberLabel, deliveryHistoryTitle, inventoryTitle, isCompany, itemCatalogTitle, operationRequestTab, personalEquipmentTitle, personalRequestsTitle, stockContractLabel } from "@/lib/organization";
 import { activeReceiptTerm, historicalReceiptLabel, receiptConsent, receiptHash, receiptPreview, receiptSignaturePath, receiptTitle } from "@/lib/receipt-signature";
@@ -129,9 +129,9 @@ export async function Catalog({ scope, edit }: { scope: AccessScope; edit: strin
   if (!handlesStock(scope)) notFound();
   const { companyId } = scope;
   const root = `/${companyId}/epis`;
-  const admin = canAdminister(scope);
+  const canEdit = canEditEquipment(scope);
   const editing = Boolean(edit && edit !== "novo");
-  if (editing && !admin) notFound();
+  if (editing && !canEdit) notFound();
   const photo = { select: { sha256: true } } as const;
   const item = editing ? await db.equipment.findUnique({
     where: { companyId_id: { companyId, id: edit } }, include: { photo },
@@ -153,11 +153,11 @@ export async function Catalog({ scope, edit }: { scope: AccessScope; edit: strin
         <label className="field">Observações<textarea name="notes" rows={2} maxLength={500} defaultValue={item?.notes} /></label>
         <label className="check"><input type="checkbox" name="active" defaultChecked={item?.active ?? true} /> Item ativo</label>
       </ActionForm>
-    </Editor> : <Records cardsOnMobile columns={["Foto", "Item", "Tipo", "Fabricante e modelo", "CA", "Validade do CA", "Situação", ...(admin ? ["Ação"] : [])]}
+    </Editor> : <Records cardsOnMobile columns={["Foto", "Item", "Tipo", "Fabricante e modelo", "CA", "Validade do CA", "Situação", ...(canEdit ? ["Ação"] : [])]}
       rows={items.map((row) => [row.id, photoUrl(row) ? <img className="item-thumb" src={photoUrl(row)} alt={`Foto de ${row.name}`} loading="lazy" /> : "—",
         row.name, row.category === "UNIFORM" ? "Uniforme" : "EPI", row.makerModel, row.certificate ?? "—",
         row.caExpiresAt ? formatDay(row.caExpiresAt) : "—", row.active ? "Ativo" : "Inativo",
-        ...(admin ? [<Link className="text-action" href={`${root}?edit=${row.id}`}>Editar</Link>] : [])])} />}
+        ...(canEdit ? [<Link className="text-action" href={`${root}?edit=${row.id}`}>Editar</Link>] : [])])} />}
   </>;
 }
 

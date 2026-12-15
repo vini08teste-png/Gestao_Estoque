@@ -126,6 +126,21 @@ test("catálogo de itens: só o colaborador vê, com foto, busca e pedido já co
     await login(page, s.manager);
     await expect(page.getByRole("navigation", { name: "Menu principal", exact: true }).getByRole("link", { name: "Catálogo de itens" })).toHaveCount(0);
     expect((await page.request.get("/tsa/catalogo")).status()).toBe(404);
+    // O gestor edita o item no Cadastro de itens.
+    await page.goto("/tsa/epis");
+    await page.getByRole("row").filter({ hasText: item.name }).getByRole("link", { name: "Editar", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Editar item" })).toBeVisible();
+    const note = `Editado pelo gestor ${s.tag}`;
+    await page.getByLabel("Observações").fill(note);
+    await page.getByRole("button", { name: "Salvar", exact: true }).click();
+    await expect.poll(async () => (await db.equipment.findUniqueOrThrow({ where: { companyId_id: { companyId, id: item.id } } })).notes).toBe(note);
+    // O operador de estoque cadastra itens novos, mas não edita os existentes.
+    await page.locator(".sidebar").getByRole("button", { name: "Sair" }).click();
+    await expect(page).toHaveURL(/\/login$/);
+    await login(page, s.operator);
+    await page.goto("/tsa/epis");
+    await expect(page.getByRole("link", { name: "Editar", exact: true })).toHaveCount(0);
+    expect((await page.request.get(`/tsa/epis?edit=${item.id}`)).status()).toBe(404);
   } finally {
     await db.$disconnect();
   }

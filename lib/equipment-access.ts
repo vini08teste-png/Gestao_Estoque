@@ -10,6 +10,8 @@ export const handlesStock = (scope: AccessScope) => canAdminister(scope) || scop
 export const hasPersonalEquipment = (scope: AccessScope) => scope.employee?.active === true;
 export const canSetStockMinimum = (scope: AccessScope) => canAdminister(scope) || scope.role === "MANAGER";
 export const canCloseReceipt = canSetStockMinimum;
+/** Editar um item do cadastro (nome, CA, foto...): administrador e gestor. Os demais só cadastram itens novos. */
+export const canEditEquipment = canSetStockMinimum;
 /** Mínimo por contrato: definido pelo gestor nas suas unidades (e pelo administrador). R.O. e operador consultam. */
 export const canSetContractMinimum = canSetStockMinimum;
 
