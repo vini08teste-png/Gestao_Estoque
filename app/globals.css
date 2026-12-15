@@ -306,8 +306,9 @@ button:disabled { cursor: wait; opacity: .68; }
 .item-photo legend { padding: 0 6px; font-weight: 700; }
 .item-photo-help, .item-photo-steps { color: var(--muted); font-size: .875rem; }
 .item-photo-body { display: grid; grid-template-columns: 160px minmax(0, 1fr); gap: var(--space-4); align-items: start; }
-.item-photo-preview { display: grid; place-items: center; width: 160px; aspect-ratio: 1; overflow: hidden; border: 1px solid var(--line); border-radius: 8px; background: #fff; color: var(--muted); font-size: .875rem; }
-.item-photo-preview img { width: 100%; height: 100%; object-fit: contain; }
+.item-photo-preview { position: relative; display: grid; place-items: center; width: 160px; aspect-ratio: 1; overflow: hidden; border: 1px solid var(--line); border-radius: 8px; background: #fff; color: var(--muted); font-size: .875rem; }
+/* A foto fica presa na caixa (fotos altas ou largas não esticam o quadro). */
+.item-photo-preview img { position: absolute; inset: 0; box-sizing: border-box; width: 100%; height: 100%; padding: 6px; object-fit: contain; }
 .item-photo-options { display: grid; gap: var(--space-3); min-width: 0; }
 .item-photo-options > div { display: grid; gap: 6px; justify-items: start; }
 .item-photo-steps { display: grid; gap: 2px; padding-inline-start: 1.25rem; list-style: decimal; }
@@ -323,17 +324,23 @@ button:disabled { cursor: wait; opacity: .68; }
 .showcase-search { align-items: end; }
 .showcase-count, .showcase-footer { color: var(--muted); font-size: .875rem; margin: var(--space-2) 0; }
 .showcase-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: var(--space-3); }
-.showcase-card { display: grid; grid-template-rows: auto 1fr; height: 100%; overflow: hidden; }
-.showcase-photo { display: grid; place-items: center; aspect-ratio: 4 / 3; background: #fff; border-bottom: 1px solid var(--line); }
-.showcase-photo a, .showcase-photo img { display: block; width: 100%; height: 100%; }
-.showcase-photo img { object-fit: contain; }
+.showcase-grid > li { display: flex; min-width: 0; }
+.showcase-card { display: flex; flex-direction: column; width: 100%; overflow: hidden; }
+/* Quadro da foto com tamanho fixo: a foto (alta, larga ou quadrada) se ajusta dentro dele sem esticar o cartão. */
+.showcase-photo { position: relative; flex: none; display: grid; place-items: center; aspect-ratio: 4 / 3; overflow: hidden; background: #fff; border-bottom: 1px solid var(--line); }
+.showcase-photo a { position: absolute; inset: 0; display: block; }
+.showcase-photo img { position: absolute; inset: 0; box-sizing: border-box; width: 100%; height: 100%; padding: 10px; object-fit: contain; }
 .showcase-no-photo { display: grid; justify-items: center; gap: 4px; color: var(--muted); font-size: .8125rem; }
 .showcase-no-photo .app-icon { font-size: 32px; color: var(--brand); opacity: .5; }
-.showcase-body { display: grid; gap: 4px; align-content: start; justify-items: start; padding: var(--space-3); }
+.showcase-body { flex: 1; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: var(--space-3); min-width: 0; }
 .showcase-body h2 { font-size: 1rem; font-weight: 700; overflow-wrap: anywhere; }
-.showcase-body p { font-size: .875rem; }
+.showcase-body p { font-size: .875rem; max-width: 100%; overflow-wrap: anywhere; }
 .showcase-meta { color: var(--muted); }
-.showcase-body .button { margin-top: 6px; }
+/* Fabricante longo: no máximo 2 linhas. */
+.showcase-maker { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+/* Botão Solicitar sempre no pé do cartão, alinhado entre os cartões da mesma linha. */
+.showcase-body .button { margin-top: auto; }
+.showcase-body > p:last-of-type { margin-bottom: 8px; }
 @media (max-width: 740px) {
   .showcase-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
   .showcase-body { padding: var(--space-2); }

@@ -49,7 +49,7 @@ export async function ItemShowcase({ scope, query }: { scope: AccessScope; query
               <p>{item.certificate ? <>CA <strong>{item.certificate}</strong>{item.caExpiresAt && <> · válido até{" "}
                 <time dateTime={inputDay(item.caExpiresAt)}>{formatDay(item.caExpiresAt)}</time></>}</> : "Sem CA"}
                 {expired && <> <span className="badge deadline-danger">CA vencido</span></>}</p>
-              {item.makerModel && <p className="showcase-meta">{item.makerModel}</p>}
+              {item.makerModel && <p className="showcase-meta showcase-maker" title={item.makerModel}>{item.makerModel}</p>}
               <Link className="button" href={`${base}/minhas-solicitacoes?edit=novo&item=${encodeURIComponent(item.id)}`}
                 aria-label={`Solicitar ${item.name}`}>Solicitar</Link>
             </div>
