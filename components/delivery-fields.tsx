@@ -3,6 +3,7 @@
 import { useId, useState } from "react";
 import { DeliveryProofField } from "@/components/delivery-proof-field";
 import { EquipmentPicker } from "@/components/equipment-picker";
+import { deliveryMaxPastDays } from "@/lib/equipment";
 import { contractNumberLabel, stockContractLabel } from "@/lib/organization";
 
 type Person = { id: string; name: string; unitId: string; contractId: string | null; unit: { name: string }; contractLinks: { warehouseId: string }[] };
@@ -10,15 +11,17 @@ type Warehouse = { id: string; name: string; contractNumber: string | null; unit
 type Item = { id: string; name: string; certificate?: string | null; caExpiredOn?: string | null };
 type StockOption = { warehouseId: string; item: Item; quantity: number };
 
-export function DeliveryFields({ companyId, people, warehouses, stocks, items, today, request, paper, employeeId, requireLinkedContract }: {
+export function DeliveryFields({ companyId, people, warehouses, stocks, items, today, earliest, request, paper, employeeId, requireLinkedContract }: {
   companyId: string;
   people: Person[];
   warehouses: Warehouse[];
   stocks: StockOption[];
   items: Item[];
   today: string;
+  // Data mais antiga aceita numa entrega do dia a dia; entregas antigas vão por "Registrar entregas anteriores".
+  earliest?: string;
   request?: { name: string; equipment: string; caExpiredOn?: string | null; quantity: number; unitId: string; minDate: string;
-    itemReturn?: { equipment: string; earliest: string; recordedDate?: string; exception?: string; reusable?: boolean } };
+    itemReturn?: { equipment: string; earliest: string; recordedDate?: string; exception?: string; reusable?: boolean; reusableNote?: string } };
   paper: boolean;
   employeeId: string;
   requireLinkedContract: boolean;
@@ -53,6 +56,7 @@ export function DeliveryFields({ companyId, people, warehouses, stocks, items, t
     <strong>CA vencido em {caExpiredOn}.</strong> Só entregue unidades compradas enquanto o CA estava válido; se não for o caso, entregue outro modelo com CA válido.
   </p>;
   const emptyWarehouse = Boolean(warehouse && !request && !warehouseStock.length);
+  const minDelivery = paper ? undefined : [request?.minDate, earliest].filter(Boolean).sort().at(-1);
 
   return <>
     {request ? (
@@ -101,7 +105,8 @@ export function DeliveryFields({ companyId, people, warehouses, stocks, items, t
       <label className="field">Data da entrega<input name="deliveredAt" type="date"
         {...(paper ? { value: originalDate, onChange: (event) => setOriginalDate(event.target.value) } :
           request?.itemReturn ? { value: deliveryDate, onChange: (event) => setDeliveryDate(event.target.value) } : { defaultValue: today })}
-        min={request?.minDate} max={today} required /></label>
+        min={paper ? request?.minDate : minDelivery} max={today} required />
+        {!paper && earliest && <small>Até {deliveryMaxPastDays} dias atrás. Entregas mais antigas: use "Registrar entregas anteriores".</small>}</label>
     </div>
     {request?.itemReturn && <fieldset className="inline-item-fields">
       <legend>Devolução do item antigo</legend>
@@ -122,7 +127,7 @@ export function DeliveryFields({ companyId, people, warehouses, stocks, items, t
             <label className="check"><input type="radio" name="returnCondition" value="descarte" required /> Descarte</label>
             <label className="check"><input type="radio" name="returnCondition" value="apto" required disabled={!request.itemReturn.reusable} />
               Apto para reutilização (avaliado e autorizado; volta ao lote de origem)</label>
-            {!request.itemReturn.reusable && <small>O retorno ao estoque não está disponível: o lote original não foi identificado, está vencido ou bloqueado, o item foi retirado de uso ou o contrato está encerrado.</small>}
+            {!request.itemReturn.reusable && <small>{request.itemReturn.reusableNote ?? "O retorno ao estoque não está disponível: o lote original não foi identificado, está vencido ou bloqueado, o item foi retirado de uso ou o contrato está encerrado."}</small>}
           </fieldset>}
         </>}
     </fieldset>}

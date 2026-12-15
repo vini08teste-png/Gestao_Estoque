@@ -33,6 +33,12 @@ async function signIn(page: Page, account: { email: string; password: string }) 
   await expect(page).toHaveURL(/\/tsa$/, { timeout: 15_000 });
 }
 
+/** Um pedido aberto por item e contrato: limpa os pedidos abertos do colaborador de teste antes de abrir novos pela tela. */
+async function cancelOpenRequests() {
+  await db.equipmentRequest.updateMany({ where: { companyId: "tsa", employeeId: scenario.worker.id,
+    status: { in: ["WAITING_CATALOG", "PENDING_APPROVAL", "WAITING_DELIVERY"] } }, data: { status: "CANCELLED" } });
+}
+
 async function signOut(page: Page) {
   await page.locator(".sidebar").getByRole("button", { name: "Sair" }).click();
   await expect(page).toHaveURL(/\/login$/);
@@ -299,17 +305,19 @@ test("o servidor revalida a equipe quando uma aprovação já aberta é enviada"
 });
 
 test("perfil Gerência rejeita um pedido com justificativa e aprova outro para entrega", async ({ page }) => {
+  await cancelOpenRequests();
   await signIn(page, scenario.employeeAccount);
-  for (const reason of ["Pedido para rejeição", "Pedido para entrega"]) {
+  // Itens diferentes: o mesmo item não pode ter dois pedidos abertos no mesmo contrato.
+  for (const [reason, itemId] of [["Pedido para rejeição", scenario.scarce.item.id], ["Pedido para entrega", scenario.uniform.item.id]]) {
     await page.goto("/tsa/minhas-solicitacoes?edit=novo");
-    await page.locator(`input[name=equipment][value="${scenario.uniform.item.id}"]`).check();
+    await page.locator(`input[name=equipment][value="${itemId}"]`).check();
     await page.getByLabel("Quantidade").fill("1");
     await page.getByLabel("Motivo").fill(reason);
     await page.getByRole("button", { name: "Enviar solicitação" }).click();
     await expect(page.getByRole("status")).toHaveText("Solicitação enviada.");
   }
   const requests = await db.equipmentRequest.findMany({
-    where: { companyId: "tsa", employeeId: scenario.worker.id, equipmentId: scenario.uniform.item.id },
+    where: { companyId: "tsa", employeeId: scenario.worker.id, reason: { in: ["Pedido para rejeição", "Pedido para entrega"] }, status: { not: "CANCELLED" } },
   });
   const rejected = requests.find(({ reason }) => reason === "Pedido para rejeição")!;
   const approved = requests.find(({ reason }) => reason === "Pedido para entrega")!;
@@ -481,11 +489,20 @@ test("colaborador retira item vencido de uso e justifica a troca sem apagar a en
     ["Selecione", "Precisa de troca", "Fora da validade", "Dano ou desgaste", "Outro motivo"]);
   await exit.locator("select[name=retirementReason]").selectOption("EXPIRED");
   await exit.getByLabel("Justificativa da retirada").fill("Validade conferida na etiqueta do lote.");
+  // Foto opcional da retirada: botões "Tirar foto" (câmera) e "Enviar foto" usam o mesmo campo.
+  await expect(exit.getByRole("button", { name: "Tirar foto" })).toBeVisible();
+  await expect(exit.getByRole("button", { name: "Enviar foto" })).toBeVisible();
+  const retirementPhoto = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2ioAAAAASUVORK5CYII=", "base64");
+  await exit.getByLabel("Foto do item (opcional)").setInputFiles({ name: "retirada.png", mimeType: "image/png", buffer: retirementPhoto });
+  await expect(exit.getByRole("img", { name: "Prévia da foto selecionada" })).toBeVisible();
   await exit.getByRole("button", { name: "Confirmar retirada" }).click();
   await expect(page.getByRole("status")).toContainText("Item retirado de uso");
   await expect(card).toHaveCount(0);
   await expect(cards).toHaveCount(1);
   const retiredCard = page.locator(".personal-retired-card").filter({ hasText: label });
+  const retirementUrl = `/fotos-de-retirada/tsa/${selected!.replace(/^entrega-/, "")}`;
+  await expect(retiredCard.getByRole("link", { name: "Ver foto da retirada" })).toHaveAttribute("href", retirementUrl);
+  expect(await (await page.request.get(retirementUrl)).body()).toEqual(retirementPhoto);
   await retiredCard.getByRole("button", { name: "Solicitar troca", exact: true }).click();
   await retiredCard.getByLabel("Justificativa da troca").fill("Preciso repor o item retirado por vencimento.");
   await retiredCard.getByRole("button", { name: "Enviar pedido de troca" }).click();
@@ -583,10 +600,15 @@ test("pedidos vão direto para atendimento e os perfis operacionais veem o saldo
     companyId, equipmentId: scenario.uniform.item.id, code: `VENCIDO-${scenario.tag}`, expiresAt: plusDays(todayInBrazil(), -1),
   } });
   await db.stock.create({ data: { companyId, warehouseId: scenario.warehouse.id, lotId: expiredLot.id, quantity: 50 } });
+  // Item com saldo parcial (3 un.) para o pedido de 8: o mesmo item não pode ter dois pedidos abertos no mesmo contrato.
+  const partial = await db.equipment.create({ data: { companyId, name: `Saldo parcial ${scenario.tag}`, category: "UNIFORM", makerModel: "Teste", notes: "" } });
+  const partialLot = await db.equipmentLot.create({ data: { companyId, equipmentId: partial.id, code: `PARCIAL-${scenario.tag}` } });
+  await db.stock.create({ data: { companyId, warehouseId: scenario.warehouse.id, lotId: partialLot.id, quantity: 3 } });
+  await cancelOpenRequests();
   await signIn(page, scenario.employeeAccount);
-  for (const [quantity, reason] of [["1", "Pedido com saldo"], ["8", "Pedido sem saldo suficiente"]]) {
+  for (const [quantity, reason, itemId] of [["1", "Pedido com saldo", scenario.uniform.item.id], ["8", "Pedido sem saldo suficiente", partial.id]]) {
     await page.goto("/tsa/minhas-solicitacoes?edit=novo");
-    await page.locator(`input[name=equipment][value="${scenario.uniform.item.id}"]`).check();
+    await page.locator(`input[name=equipment][value="${itemId}"]`).check();
     await page.getByLabel("Quantidade").fill(quantity);
     await page.getByLabel("Motivo").fill(reason);
     await page.getByRole("button", { name: "Enviar solicitação" }).click();
@@ -630,11 +652,9 @@ test("pedidos vão direto para atendimento e os perfis operacionais veem o saldo
   await expect(alerts).not.toContainText("Estoque baixo");
   await expect(page.getByLabel("Unidade")).toHaveValue(scenario.unit.id);
   await categories.getByRole("link", { name: /^Saldo para pedidos/ }).click();
-  const [warehouseId, lotId] = scenario.uniform.stockValue.split("|");
-  const stock = await db.stock.findUniqueOrThrow({ where: { companyId_warehouseId_lotId: { companyId, warehouseId, lotId } } });
-  const demand = alerts.getByRole("row").filter({ hasText: scenario.uniform.item.name });
-  await expect(demand).toContainText(`9 pedidas · ${stock.quantity} disponíveis`);
-  await expect(demand).toContainText(`Faltam ${9 - stock.quantity} un.`);
+  const demand = alerts.getByRole("row").filter({ hasText: partial.name });
+  await expect(demand).toContainText("8 pedidas · 3 disponíveis");
+  await expect(demand).toContainText("Faltam 5 un.");
   await page.setViewportSize({ width: 360, height: 800 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
   await demand.getByRole("link", { name: "Ver pedidos com falta de estoque" }).click();

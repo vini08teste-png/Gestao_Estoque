@@ -73,6 +73,7 @@ export function ReplacementDialog({ action, item, quantity, contracts, selected,
             <label className="field">Justificativa da retirada
               <textarea name="note" rows={2} maxLength={500} required />
             </label>
+            <ReplacementPhotoField name="retirementPhoto" label="Foto do item (opcional)" />
             <p className="replacement-dialog-note">O item sai da lista de itens em uso e fica registrado no histórico.</p>
           </>}
         </div>

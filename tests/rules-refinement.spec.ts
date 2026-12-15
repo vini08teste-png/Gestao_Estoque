@@ -240,7 +240,8 @@ test("troca com devolução apta credita o lote de origem com movimento próprio
   const db = testDb();
   try {
     const s = await seedScenario(db);
-    const oldItem = await db.equipment.create({ data: { companyId, name: `Item antigo ${s.tag}`, category: "EPI", makerModel: "Teste", notes: "" } });
+    // EPI reutilizável (ex.: capacete): pode voltar ao estoque quando devolvido apto.
+    const oldItem = await db.equipment.create({ data: { companyId, name: `Item antigo ${s.tag}`, category: "EPI", makerModel: "Teste", notes: "", reusable: true } });
     const oldLot = await db.equipmentLot.create({ data: { companyId, equipmentId: oldItem.id, code: `OLD-${s.tag}` } });
     const key = { companyId, warehouseId: s.warehouse.id, lotId: oldLot.id };
     await db.stock.create({ data: { ...key, quantity: 3 } });

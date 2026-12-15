@@ -133,6 +133,10 @@ export async function StockOperation({ scope, operation, warehouseId, lotId, vie
         <p>CA {caText(stock.lot.equipment.certificate)} · {stockContractLabel(stock.warehouse)} · {stock.lot.expiresAt ? `Validade ${formatDay(stock.lot.expiresAt)}` : "Sem validade informada"}</p>
         {erase ? <p>O saldo desta posição passa de {stock.quantity} para zero. As movimentações ficam registradas.</p> :
           <label className="field">Quantidade correta<input name="quantity" type="number" min="0" max="2147483647" defaultValue={stock.quantity} required /></label>}
+        {/* Motivo obrigatório: explica a diferença numa auditoria (perda, contagem, avaria...). */}
+        <label className="field">{erase ? "Motivo da exclusão do saldo" : "Motivo do ajuste"}
+          <textarea name="note" required minLength={5} maxLength={500} rows={2}
+            placeholder={erase ? "Ex.: material descartado por avaria" : "Ex.: contagem física do inventário de dezembro"} /></label>
       </ActionForm>
     </section>);
   }

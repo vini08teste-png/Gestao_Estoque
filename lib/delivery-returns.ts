@@ -9,6 +9,13 @@ export const returnConditions = {
 export const closedContractReturn = "Não é possível registrar uma devolução porque o contrato de origem está encerrado.";
 
 /**
+ * Só volta ao estoque ("apto") o que pode ser usado por outra pessoa: uniforme ou EPI marcado como reutilizável
+ * no cadastro (ex.: capacete, cinto). EPI de uso individual (protetor auricular, luva, respirador...) não volta.
+ */
+export const itemReturnsToStock = (item: { category: string; reusable: boolean }) => item.category === "UNIFORM" || item.reusable;
+export const personalUseReturn = "Este EPI é de uso individual e não volta ao estoque. Se ele puder ser reutilizado (ex.: capacete), marque \"Pode voltar ao estoque\" no Cadastro de itens.";
+
+/**
  * Lote de origem de uma entrega com baixa. Só é identificado quando todas as unidades saíram de um único lote;
  * caso contrário, a origem não é presumida.
  */

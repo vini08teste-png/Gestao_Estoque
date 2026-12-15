@@ -6,8 +6,12 @@ import { measureUnits } from "@/lib/measure-units";
 
 type Certificate = { name: string; manufacturer: string; reference: string; expires: string; status: string };
 const displayDay = (value: string) => value.split("-").reverse().join("/");
+/** CA: só números (aceita colar "CA 12.345", que vira "12345"). */
+const caDigits = (value: string) => value.replace(/\D/g, "").slice(0, 10);
+const todayInput = () => new Intl.DateTimeFormat("fr-CA", { timeZone: "America/Sao_Paulo" }).format(new Date());
 
-export function ItemCategoryFields({ companyId, initial, certificate, expires, name, makerModel, measureUnit = "UN" }: {
+export function ItemCategoryFields({ companyId, initial, certificate, expires, name, makerModel, measureUnit = "UN", reusable = false,
+  itemId, takenCertificates = [] }: {
   companyId: string;
   initial: ItemCategory;
   certificate?: string;
@@ -15,8 +19,16 @@ export function ItemCategoryFields({ companyId, initial, certificate, expires, n
   name?: string;
   makerModel?: string;
   measureUnit?: string;
+  /** EPI que pode voltar ao estoque quando devolvido (ex.: capacete). */
+  reusable?: boolean;
+  /** Item em edição (não conta como CA repetido). */
+  itemId?: string;
+  /** CAs já usados por outros itens, para avisar repetição. */
+  takenCertificates?: { id: string; name: string; certificate: string }[];
 }) {
   const [category, setCategory] = useState(initial);
+  const [caValue, setCaValue] = useState(certificate ?? "");
+  const [expiryValue, setExpiryValue] = useState(expires ?? "");
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState("");
   const [lookup, setLookup] = useState<{ exportedOn: string; results: Certificate[] }>();
@@ -64,6 +76,7 @@ export function ItemCategoryFields({ companyId, initial, certificate, expires, n
         suggestions.current.set(input, value);
       }
     }
+    setExpiryValue(expiryInput.current?.value ?? "");
     setApplied(true);
   }
 
@@ -97,6 +110,8 @@ export function ItemCategoryFields({ companyId, initial, certificate, expires, n
     }
   }
 
+  const repeated = caValue ? takenCertificates.find((other) => other.id !== itemId && caDigits(other.certificate) === caValue) : undefined;
+
   return <>
     <label className="field">Tipo de item
       <select name="category" value={category} onChange={(event) => { changeCertificate(); setCategory(event.target.value as ItemCategory); }}>
@@ -108,8 +123,10 @@ export function ItemCategoryFields({ companyId, initial, certificate, expires, n
       <div className="field">
         <label htmlFor={fieldId}>CA</label>
         <div className="ca-catalog-control">
-          <input id={fieldId} ref={caInput} name="certificate" defaultValue={certificate} maxLength={60}
-            inputMode="numeric" onChange={changeCertificate} required />
+          <input id={fieldId} ref={caInput} name="certificate" defaultValue={certificate} maxLength={20}
+            inputMode="numeric" pattern="[0-9]{1,10}" title="Somente números (até 10 dígitos)" aria-describedby={`${fieldId}-ca-help`}
+            onChange={(event) => { setCaValue(caDigits(event.target.value)); changeCertificate(); }}
+            onBlur={({ currentTarget }) => { currentTarget.value = caDigits(currentTarget.value); }} required />
           <button type="button" className="button" disabled={pending} onClick={consult}>{pending ? "Consultando…" : "Consultar CA"}</button>
         </div>
       </div>
@@ -126,7 +143,18 @@ export function ItemCategoryFields({ companyId, initial, certificate, expires, n
           </li>)}
         </ul>
       </div>}
-      <label className="field">Validade do CA<input ref={expiryInput} name="caExpiresAt" type="date" defaultValue={expires} required /></label>
+      <small id={`${fieldId}-ca-help`} className="item-rule-note">Somente números. Se colar "CA 12.345", fica "12345".</small>
+      <label className="field">Validade do CA<input ref={expiryInput} name="caExpiresAt" type="date" defaultValue={expires} required
+        onChange={(event) => setExpiryValue(event.target.value)} /></label>
+      {/* Avisos (não bloqueiam o cadastro): CA vencido e CA já usado em outro item. */}
+      {expiryValue && expiryValue < todayInput() && <p className="feedback warning item-rule-note" role="note">
+        <strong>CA vencido em {displayDay(expiryValue)}.</strong> O colaborador não poderá pedir este item e não será possível registrar entrada no estoque.
+      </p>}
+      {repeated && <p className="feedback warning item-rule-note" role="note">
+        <strong>O CA {caValue} já está no item {repeated.name}.</strong> Confira se não é o mesmo item cadastrado duas vezes.
+      </p>}
+      <label className="check item-rule-note"><input type="checkbox" name="reusable" defaultChecked={reusable} />
+        Pode voltar ao estoque quando devolvido (ex.: capacete, cinto). EPI de uso individual, como protetor auricular e luva, não volta.</label>
     </>}
     <label className="field">Nome do item<input ref={nameInput} name="name" defaultValue={name} maxLength={120} required
       onBlur={({ currentTarget }) => { currentTarget.value = currentTarget.value.toLocaleUpperCase("pt-BR"); }} /></label>

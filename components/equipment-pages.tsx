@@ -29,11 +29,11 @@ import { db } from "@/lib/db";
 import { canCloseContract, canTransferStock } from "@/lib/contract-operations";
 import { contractStockWhere, employeeContractsWhere, employeesWhere, managedContracts, unitsWhere } from "@/lib/directory";
 import { canCloseReceipt, canEditEquipment, canSetStockMinimum, deliveriesAwaitingReceipt, deliveryCorrectionFields, handlesStock, hasPersonalEquipment, operationalDeliveryWhere, ownEmployeeId, personalDeliveryWhere, requestWhere } from "@/lib/equipment-access";
-import { administrativelyClosedReceipt, brazilDay, caExpired, caText, formatDay, inputDay, itemsInUse, plusDays, receiptClosureReasons, remainingItemQuantity, requestLabels, retirementLabels, todayInBrazil, itemPhotoUrl } from "@/lib/equipment";
+import { administrativelyClosedReceipt, brazilDay, caExpired, caText, formatDay, inputDay, itemsInUse, deliveryMaxPastDays, plusDays, receiptClosureReasons, remainingItemQuantity, requestLabels, requestMaxQuantity, retirementLabels, todayInBrazil, itemPhotoUrl } from "@/lib/equipment";
 import { contractNumberLabel, deliveryHistoryTitle, inventoryTitle, isCompany, itemCatalogTitle, operationRequestTab, personalEquipmentTitle, personalRequestsTitle, stockContractLabel } from "@/lib/organization";
 import { activeReceiptTerm, historicalReceiptLabel, receiptConsent, receiptHash, receiptPreview, receiptSignaturePath, receiptTitle } from "@/lib/receipt-signature";
 import { openRequestStatuses, reportFilters, type Query } from "@/lib/reporting";
-import { deliveryOriginLot } from "@/lib/delivery-returns";
+import { deliveryOriginLot, itemReturnsToStock, personalUseReturn } from "@/lib/delivery-returns";
 import { isTreatmentGroup, treatmentGroups, treatmentToken, treatmentWhere, type TreatmentGroup } from "@/lib/request-treatment";
 import { availableLotWhere, contractBalanceKey, defaultStockMinimum, requestStockAvailability, stockAlerts, stockBalances } from "@/lib/stock-availability";
 import { personalEquipmentSummary } from "@/lib/personal-equipment-summary";
@@ -79,6 +79,9 @@ function Choose({ label, name, values, empty = "Selecione", optional = false, se
 const textField = (label: string, name: string, value?: string, maxLength = 120) =>
   <label className="field">{label}<input name={name} defaultValue={value} maxLength={maxLength} required /></label>;
 const quantityField = <label className="field">Quantidade<input name="quantity" type="number" min={1} max={1_000_000} required /></label>;
+/** Pedido do colaborador: até requestMaxQuantity un. (acima disso, o responsável registra a entrega diretamente). */
+const requestQuantityField = <label className="field">Quantidade<input name="quantity" type="number" min={1} max={requestMaxQuantity} required inputMode="numeric" />
+  <small>Até {requestMaxQuantity} unidades por pedido.</small></label>;
 const dateTimeInBrazil = new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", dateStyle: "short", timeStyle: "short" });
 const deliveryFeedback: Record<string, string> = {
   "1": "Entrega registrada e saldo atualizado.",
@@ -138,6 +141,9 @@ export async function Catalog({ scope, edit }: { scope: AccessScope; edit: strin
   }) : null;
   if (editing && !item) notFound();
   const items = edit ? [] : await db.equipment.findMany({ where: { companyId }, orderBy: { name: "asc" }, include: { photo } });
+  // CAs já usados por outros itens, para avisar repetição no cadastro.
+  const takenCertificates = edit ? (await db.equipment.findMany({ where: { companyId, certificate: { not: null } },
+    select: { id: true, name: true, certificate: true } })).map(({ id, name, certificate }) => ({ id, name, certificate: certificate! })) : [];
   const photoUrl = (row: { id: string; photo: { sha256: string } | null }) => itemPhotoUrl(companyId, row);
   return <>
     <Heading title={itemCatalogTitle} description="EPIs e uniformes" action={edit ? <Link className="button" href={root}>Voltar à lista de itens</Link> :
@@ -146,7 +152,7 @@ export async function Catalog({ scope, edit }: { scope: AccessScope; edit: strin
       <ActionForm key={edit} action={saveEquipment.bind(null, companyId, item?.id ?? null)} continueLabel="Salvar e continuar" reset={!item}>
         <div className="form-grid">
           <ItemCategoryFields companyId={companyId} initial={item?.category ?? "EPI"} name={item?.name} makerModel={item?.makerModel} measureUnit={item?.measureUnit}
-            certificate={item?.certificate ?? undefined}
+            certificate={item?.certificate ?? undefined} reusable={item?.reusable} itemId={item?.id} takenCertificates={takenCertificates}
             expires={item?.caExpiresAt ? inputDay(item.caExpiresAt) : undefined} />
         </div>
         <ItemPhotoField current={item ? photoUrl(item) : undefined} itemName={item?.name} />
@@ -186,7 +192,7 @@ export async function Inventory({ scope, operation, warehouseId = "", lotId = ""
       where: { companyId, ...contractStockWhere(scope), ...(operation && { active: true }),
         unit: { ...unitsWhere(scope), ...(operation && { active: true }) } }, include: { unit: true }, orderBy: { name: "asc" },
     }) : [],
-    operation === "entrada" ? db.equipment.findMany({ where: { companyId, active: true }, select: { id: true, name: true, certificate: true }, orderBy: { name: "asc" } }) : [],
+    operation === "entrada" ? db.equipment.findMany({ where: { companyId, active: true }, select: { id: true, name: true, certificate: true, caExpiresAt: true }, orderBy: { name: "asc" } }) : [],
     editingContract && !warehouseId ? db.unit.findMany({ where: { ...unitsWhere(scope), active: true }, orderBy: { name: "asc" } }) : [],
     !operation && !contractsOnly ? stockAlerts(scope) : [],
   ]);
@@ -275,10 +281,13 @@ export async function Inventory({ scope, operation, warehouseId = "", lotId = ""
         <Choose label={contractNumberLabel} name="warehouse"
           selected={warehouses.some(({ id }) => id === warehouseId) ? warehouseId : warehouses.length === 1 ? warehouses[0].id : ""}
           values={warehouses.map((row) => ({ id: row.id, name: `${stockContractLabel(row)} · ${row.unit.name}` }))} />
-        <EquipmentPicker companyId={companyId} items={items} selected={typeof query.item === "string" ? query.item : undefined} />
+        {/* NR-6: não se compra lote novo com CA vencido; esses itens aparecem, mas não podem ser escolhidos. */}
+        <EquipmentPicker companyId={companyId} selected={typeof query.item === "string" ? query.item : undefined}
+          items={items.map(({ id, name, certificate, caExpiresAt }) => ({ id, name, certificate,
+            blocked: caExpiresAt && caExpired({ caExpiresAt }) ? `CA vencido em ${formatDay(caExpiresAt)}` : undefined }))} />
         <div className="form-grid">
           {quantityField}
-          <label className="field">Validade do produto (opcional)<input type="date" name="expiresAt" /></label>
+          <label className="field">Validade do produto (opcional)<input type="date" name="expiresAt" min={inputDay(todayInBrazil())} /></label>
         </div>
       </ActionForm> : <p className="empty">{scope.role === "SUPERVISOR" ? "Nenhum estoque ativo está disponível para o seu contrato." :
         <>Para registrar uma entrada, <Link href={`${root}?acao=contrato`} className="text-action">cadastre um contrato</Link>.</>}</p>}
@@ -488,7 +497,7 @@ export async function Requests({ scope, edit, status, sent, queue = "", personal
         <Choose label="Contrato" name="contract" selected={contracts.length === 1 ? contracts[0].id : ""}
           values={contracts.map((contract) => ({ id: contract.id, name: `${stockContractLabel(contract)} · ${contract.unit.name}` }))} />
         <RequestEquipmentField options={requestOptions} selected={item} />
-        {quantityField}
+        {requestQuantityField}
         <label className="field">Motivo<textarea name="reason" required maxLength={500} rows={3} /></label>
       </ActionForm> : <p className="empty">Peça à administração para vincular um contrato ativo ao seu cadastro.</p>}</Editor>
     </>;
@@ -513,7 +522,9 @@ export async function Requests({ scope, edit, status, sent, queue = "", personal
     orderBy: { openedAt: "desc" },
   });
   const catalog = !own && handlesStock(scope) && list.some((row) => row.status === "WAITING_CATALOG") ?
-    await db.equipment.findMany({ where: { companyId, active: true }, select: { id: true, name: true }, orderBy: { name: "asc" } }) : [];
+    (await db.equipment.findMany({ where: { companyId, active: true }, select: { id: true, name: true, caExpiresAt: true }, orderBy: { name: "asc" } }))
+      // O pedido precisa terminar num item com CA válido: itens com CA vencido não aparecem para vincular.
+      .filter((row) => !caExpired(row)).map(({ id, name }) => ({ id, name })) : [];
   const awaitingDelivery = list.filter((row) => row.status === "WAITING_DELIVERY" && row.equipmentId);
   const balances = awaitingDelivery.length ? await stockBalances(scope,
     [...new Set(awaitingDelivery.map((row) => row.unitId))],
@@ -735,12 +746,15 @@ export async function Deliveries({ scope, create, requestId, registered, paper =
       where: { ...requestWhere(scope), id: requestId },
       include: { employee: true, equipment: true, itemReturn: { select: { returnedAt: true } },
         delivery: { select: { id: true, voidedAt: true } },
-        replacementFor: { select: { id: true, warehouseId: true, deliveredAt: true, retirement: { select: { deliveryId: true } }, equipment: { select: { name: true } } } } },
+        replacementFor: { select: { id: true, warehouseId: true, deliveredAt: true, retirement: { select: { deliveryId: true } },
+          equipment: { select: { name: true, category: true, reusable: true } } } } },
     }) : null;
     // Retorno ao estoque na troca: só com lote de origem identificado e elegível, em contrato ativo, de item não retirado de uso.
     const source = request?.replacementFor;
     const sourceLot = source && !source.retirement ? await deliveryOriginLot(db, companyId, source.warehouseId, source.id) : null;
-    const reusableSource = Boolean(sourceLot && source?.warehouseId && await db.stock.count({ where: { companyId, warehouseId: source.warehouseId, lotId: sourceLot,
+    // EPI de uso individual (protetor auricular, luva...) não volta ao estoque: só uniforme ou EPI marcado como reutilizável.
+    const personalUse = Boolean(source && !itemReturnsToStock(source.equipment));
+    const reusableSource = !personalUse && Boolean(sourceLot && source?.warehouseId && await db.stock.count({ where: { companyId, warehouseId: source.warehouseId, lotId: sourceLot,
       warehouse: { active: true }, lot: availableLotWhere(todayInBrazil()) } }));
     if (request?.status === "COMPLETED" && request.delivery && !request.delivery.voidedAt) return <>
       <Heading title="Pedido atendido" action={<Link className="button" href={`/${companyId}/solicitacoes`}>Voltar às solicitações</Link>} />
@@ -796,13 +810,14 @@ export async function Deliveries({ scope, create, requestId, registered, paper =
           label={paper ? "Salvar e continuar" : request ? "Confirmar entrega" : "Salvar"}
           continueLabel={paper || request ? undefined : "Salvar e continuar"} reset={!request}>
           <DeliveryFields key={employeeId} companyId={companyId} people={people} warehouses={warehouses} stocks={[...totals.values()]} items={items}
-            paper={paper} employeeId={employeeId} requireLinkedContract={scope.role === "SUPERVISOR"} today={inputDay(today)} request={request ? {
+            paper={paper} employeeId={employeeId} requireLinkedContract={scope.role === "SUPERVISOR"} today={inputDay(today)}
+            earliest={inputDay(plusDays(today, -deliveryMaxPastDays))} request={request ? {
             name: request.employee.name, equipment: request.equipment!.name, caExpiredOn: expiredOn(request.equipment!), unitId: request.unitId,
             quantity: request.quantity, minDate: inputDay(brazilDay(request.openedAt)),
             itemReturn: request.replacementFor ? {
               equipment: request.replacementFor.equipment.name, earliest: inputDay(request.replacementFor.deliveredAt),
               recordedDate: request.itemReturn ? inputDay(request.itemReturn.returnedAt) : undefined,
-              exception: request.returnException ?? undefined, reusable: reusableSource,
+              exception: request.returnException ?? undefined, reusable: reusableSource, reusableNote: personalUse ? personalUseReturn : undefined,
             } : undefined,
           } : undefined} />
         </ActionForm>
@@ -857,7 +872,7 @@ export async function Deliveries({ scope, create, requestId, registered, paper =
       independentReturns: { select: { id: true, quantity: true, returnedAt: true, condition: true }, orderBy: { returnedAt: "asc" } },
       proof: { select: { deliveryId: true } },
       receipt: { select: { confirmedAt: true, historical: true, verificationCode: true, acceptanceId: true } },
-      retirement: { select: { reason: true, note: true, retiredAt: true } },
+      retirement: { select: { reason: true, note: true, retiredAt: true, photo: { select: { deliveryId: true } } } },
       returns: { select: { requestId: true, returnedAt: true, quantity: true, condition: true }, orderBy: { returnedAt: "asc" } },
       replacementRequests: { where: { status: { in: ["WAITING_CATALOG", "PENDING_APPROVAL", "WAITING_DELIVERY"] } },
         select: { id: true }, take: 1 },
@@ -885,6 +900,7 @@ export async function Deliveries({ scope, create, requestId, registered, paper =
       item={row.equipment.name} quantity={remainingItemQuantity(row)} contracts={replacementContracts} selected={replacementContract(row)} />;
   const term = own ? await activeReceiptTerm(db, companyId) : null;
   const personalSummary = own ? await personalEquipmentSummary(scope) : null;
+  const retirementPhotoUrl = (deliveryId: string) => `/fotos-de-retirada/${companyId}/${encodeURIComponent(deliveryId)}`;
   const receiptCell = (row: (typeof rows)[number], canConfirm: boolean) => {
     if (row.receiptClosureReason) return <span className="badge">{administrativelyClosedReceipt}</span>;
     if (row.receipt) return <div className="receipt-status">
@@ -1019,6 +1035,7 @@ export async function Deliveries({ scope, create, requestId, registered, paper =
           {outOfUse.map((row) => <article className="panel personal-equipment-card personal-retired-card" key={row.id}>
             <h3>{row.equipment.name}</h3>
             <p>CA {caText(row.equipment.certificate)} · {retirementLabels[row.retirement!.reason]} · {dateTimeInBrazil.format(row.retirement!.retiredAt)}</p>
+            {row.retirement!.photo && <p><a className="text-action" href={retirementPhotoUrl(row.id)} target="_blank" rel="noopener">Ver foto da retirada</a></p>}
             {replacement(row)}
           </article>)}
         </div>
@@ -1034,6 +1051,9 @@ export async function Deliveries({ scope, create, requestId, registered, paper =
           <>{row.actor.scopes[0]?.name ?? "—"}{row.actor.scopes[0]?.employeeId === row.employee.id &&
             <><br /><small className="self-registered">Registrada pelo próprio destinatário</small></>}</>]),
         <>{receiptCell(row, own && !pendingIds.has(row.id))}
+          {/* Retirada de uso pelo colaborador: motivo, data e foto (se houver) para a gestão. */}
+          {!own && row.retirement && <p className="retirement-info"><small>Retirado de uso · {retirementLabels[row.retirement.reason]} · {dateTimeInBrazil.format(row.retirement.retiredAt)}</small>
+            {row.retirement.photo && <><br /><a className="text-action" href={retirementPhotoUrl(row.id)} target="_blank" rel="noopener">Ver foto da retirada</a></>}</p>}
           {!own && canCloseReceipt(scope) && !row.employee.active && !row.receipt && !row.receiptClosureReason && row.warehouseId && !row.retirement && remainingItemQuantity(row) > 0 &&
             <details className="record-details"><summary>Encerrar recebimento</summary>
               <ActionForm action={closeUnconfirmedReceipt.bind(null, companyId, row.id)} label="Encerrar administrativamente" destructive>

@@ -192,6 +192,8 @@ model Equipment {
   measureUnit String @default("UN")
   notes       String
   active      Boolean  @default(true)
+  /// EPI que pode voltar ao estoque depois de devolvido (ex.: capacete, cinto). Uniforme sempre pode; os demais EPIs, não.
+  reusable    Boolean  @default(false)
   company     Company  @relation(fields: [companyId], references: [id], onDelete: Restrict)
   lots        EquipmentLot[]
   requests    EquipmentRequest[]
@@ -463,6 +465,19 @@ model DeliveryRetirement {
   retiredAt DateTime @default(now())
   delivery Delivery @relation(fields: [companyId, deliveryId], references: [companyId, id], onDelete: Restrict)
   actor User @relation(fields: [actorId], references: [id], onDelete: Restrict)
+  photo RetirementPhoto?
+
+  @@id([companyId, deliveryId])
+}
+
+/// Foto opcional tirada pelo colaborador ao retirar o item de uso (ex.: item danificado).
+model RetirementPhoto {
+  companyId  String
+  deliveryId String
+  mime       String
+  sha256     String
+  content    Bytes
+  retirement DeliveryRetirement @relation(fields: [companyId, deliveryId], references: [companyId, deliveryId], onDelete: Restrict)
 
   @@id([companyId, deliveryId])
 }

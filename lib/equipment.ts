@@ -55,6 +55,12 @@ export const todayInBrazil = () => brazilDay(new Date());
  */
 export const caExpired = (item: { caExpiresAt: Date | null }, today: Date = todayInBrazil()) => Boolean(item.caExpiresAt && item.caExpiresAt < today);
 export const caExpiredMessage = "Este item está com o CA vencido e não pode ser pedido. Avise o responsável pelos EPIs.";
+export const caExpiredEntryMessage = (expiredOn: Date) =>
+  `Este item está com o CA vencido desde ${formatDay(expiredOn)}. A NR-6 não permite comprar lote novo com CA vencido. Se o CA foi renovado, atualize a validade no Cadastro de itens.`;
+/** Pedido do colaborador: até 10 unidades por pedido. Acima disso, o responsável registra a entrega diretamente. */
+export const requestMaxQuantity = 10;
+/** Entrega com baixa de estoque: data de até 30 dias atrás. Registros mais antigos vão em "Registrar entregas anteriores". */
+export const deliveryMaxPastDays = 30;
 
 export function plusDays(date: Date, days: number) {
   const result = new Date(date);

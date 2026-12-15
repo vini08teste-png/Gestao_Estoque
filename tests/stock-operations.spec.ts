@@ -29,14 +29,21 @@ test("ajuste, transferência aprovada e encerramento preservam saldos e auditori
     await login(scenario.operator);
     await page.goto(`/tsa/estoque?acao=ajustar&contrato=${scenario.warehouse.id}&lote=${scenario.uniform.lot.id}`);
     await page.getByLabel("Quantidade correta").fill("18");
+    // Sem motivo, o ajuste não é salvo (campo obrigatório).
+    await page.getByRole("button", { name: "Salvar quantidade" }).click();
+    expect(await page.getByLabel("Motivo do ajuste").evaluate((field: HTMLTextAreaElement) => field.validity.valueMissing)).toBe(true);
+    expect(await balance(scenario.warehouse.id)).toBe(20);
+    await page.getByLabel("Motivo do ajuste").fill("Contagem física do inventário");
     await page.getByRole("button", { name: "Salvar quantidade" }).click();
     await expect(page.getByRole("status")).toHaveText("Quantidade ajustada.");
     expect(await balance(scenario.warehouse.id)).toBe(18);
     const adjustment = await db.equipmentEvent.findFirstOrThrow({ where: { companyId, kind: "STOCK_ADJUSTED", actorId: scenario.operator.id } });
-    expect(JSON.parse(adjustment.note!)).toMatchObject({ before: 20, after: 18, delta: -2, lotId: scenario.uniform.lot.id });
+    expect(JSON.parse(adjustment.note!)).toMatchObject({ before: 20, after: 18, delta: -2, lotId: scenario.uniform.lot.id,
+      reason: "Contagem física do inventário" });
     await page.goto(`/tsa/estoque?acao=ajustar&contrato=${scenario.warehouse.id}&lote=${scenario.uniform.lot.id}`);
     await db.stock.update({ where: key(scenario.warehouse.id), data: { quantity: 20 } });
     await page.getByLabel("Quantidade correta").fill("17");
+    await page.getByLabel("Motivo do ajuste").fill("Recontagem do lote");
     await page.getByRole("button", { name: "Salvar quantidade" }).click();
     await expect(page.getByRole("alert").filter({ hasText: "O saldo mudou" })).toBeVisible();
     expect(await balance(scenario.warehouse.id)).toBe(20);
@@ -80,6 +87,7 @@ test("ajuste, transferência aprovada e encerramento preservam saldos e auditori
     await page.keyboard.press("Escape");
     await expect(page).toHaveURL(/\/tsa\/estoque$/);
     await page.goto(`/tsa/estoque?acao=zerar&contrato=${target.id}&lote=${scenario.uniform.lot.id}`);
+    await page.getByLabel("Motivo da exclusão do saldo").fill("Material descartado por avaria");
     await page.getByRole("button", { name: "Confirmar exclusão do saldo" }).click();
     await expect(page.getByRole("status")).toHaveText("Quantidade ajustada.");
     await page.goto(closure);

@@ -13,8 +13,9 @@ import { db } from "@/lib/db";
 import { canCloseContract, canTransferStock, contractPending, operatingContracts } from "@/lib/contract-operations";
 import { contractStockWhere, employeeContractsWhere, employeesWhere, managedContracts, unitsWhere } from "@/lib/directory";
 import { canCloseReceipt, canEditEquipment, canSetContractMinimum, canSetStockMinimum, deliveryCorrectionFields, handlesStock, hasPersonalEquipment, operationalDeliveryWhere, ownEmployeeId, requestWhere } from "@/lib/equipment-access";
-import { brazilDay, caExpired, caExpiredMessage, jobTitleKey, receiptClosureReasons, remainingItemQuantity, replacementReason, retirementLabels, todayInBrazil } from "@/lib/equipment";
-import { closedContractReturn, deliveryOriginLot } from "@/lib/delivery-returns";
+import { brazilDay, caExpired, caExpiredEntryMessage, caExpiredMessage, deliveryMaxPastDays, formatDay, jobTitleKey, plusDays, receiptClosureReasons, remainingItemQuantity, replacementReason, requestMaxQuantity, retirementLabels, todayInBrazil } from "@/lib/equipment";
+import { closedContractReturn, deliveryOriginLot, itemReturnsToStock, personalUseReturn } from "@/lib/delivery-returns";
+import { openRequestStatuses } from "@/lib/reporting";
 import { isTreatmentGroup, treatmentGroups, treatmentToken, treatmentWhere } from "@/lib/request-treatment";
 import { text, type FormResult } from "@/lib/forms";
 import { finishSave } from "@/lib/form-navigation";
@@ -86,11 +87,21 @@ function equipmentValues(data: FormData) {
     name: field(data, "name", "Nome").toLocaleUpperCase("pt-BR"),
     category: category as ItemCategory,
     makerModel: field(data, "makerModel", "Fabricante e modelo"),
-    certificate: category === "EPI" ? field(data, "certificate", "CA", 60) : null,
+    certificate: category === "EPI" ? certificateValue(data) : null,
     caExpiresAt: category === "EPI" ? parseDay(text(data, "caExpiresAt")) : null,
+    // EPI que pode voltar ao estoque quando devolvido (ex.: capacete). Uniforme sempre pode.
+    reusable: category === "EPI" && data.get("reusable") === "on",
     notes: field(data, "notes", "Observações", 500, true),
     measureUnit: measureUnitValue(data),
   };
+}
+
+/** CA: só números (até 10 dígitos). Aceita "CA 12.345" e guarda "12345". */
+function certificateValue(data: FormData) {
+  const raw = text(data, "certificate");
+  const digits = raw.replace(/^\s*ca\b/i, "").replace(/[\s.\-/]/g, "");
+  if (!/^\d{1,10}$/.test(digits)) return invalid("Confira o campo CA: use somente números (até 10 dígitos).");
+  return digits;
 }
 
 function measureUnitValue(data: FormData) {
@@ -163,7 +174,12 @@ export async function addStock(companyId: string, movementId: string, _: FormRes
     if (!warehouse) return invalid("Selecione um registro de estoque ativo da sua unidade.");
     const date = text(data, "expiresAt");
     const expiresAt = date ? parseDay(date) : null;
+    const today = todayInBrazil();
+    if (expiresAt && expiresAt < today) return invalid("A validade do produto já passou. Não é possível registrar entrada de material vencido.");
     const equipmentId = await resolveEquipment(tx, companyId, data, null);
+    // NR-6: não se compra lote novo de EPI com CA vencido. Se o CA foi renovado, atualize a validade no Cadastro de itens.
+    const item = await tx.equipment.findUniqueOrThrow({ where: { companyId_id: { companyId, id: equipmentId } }, select: { caExpiresAt: true } });
+    if (caExpired(item, today)) return invalid(caExpiredEntryMessage(item.caExpiresAt!));
     const code = `@ESTOQUE:${date || "SEM-VALIDADE"}`;
     const lot = await tx.equipmentLot.upsert({
       where: { companyId_equipmentId_code: { companyId, equipmentId, code } },
@@ -188,6 +204,9 @@ export async function adjustStock(companyId: string, warehouseId: string, lotId:
     const raw = erase ? "0" : text(data, "quantity");
     const quantity = Number(raw);
     if (!/^\d+$/.test(raw) || !Number.isInteger(quantity) || quantity > 2_147_483_647) return invalid("Informe uma quantidade inteira válida.");
+    // Motivo obrigatório: o ajuste precisa ser explicável numa auditoria.
+    const reason = field(data, "note", erase ? "Motivo da exclusão do saldo" : "Motivo do ajuste", 500);
+    if (reason.length < 5) return invalid("Descreva o motivo com pelo menos 5 caracteres.");
     const key = { companyId, warehouseId, lotId };
     const stock = await tx.stock.findFirst({ where: { ...key, warehouse: operatingContracts(scope) },
       select: { quantity: true, lot: { select: { equipmentId: true } }, warehouse: { select: { unitId: true } } } });
@@ -201,7 +220,7 @@ export async function adjustStock(companyId: string, warehouseId: string, lotId:
     await tx.equipmentEvent.create({ data: { companyId, actorId, subjectId: warehouseId,
       kind: erase ? "STOCK_POSITION_CLEARED" : "STOCK_ADJUSTED", note: JSON.stringify({
         movementId: movement.id, unitId: stock.warehouse.unitId, warehouseId, lotId, equipmentId: stock.lot.equipmentId,
-        before: stock.quantity, after: quantity, delta,
+        before: stock.quantity, after: quantity, delta, reason,
       }) } });
   });
   if (result.success) redirect(`/${companyId}/estoque?alterado=1`);
@@ -441,8 +460,11 @@ export async function retireDelivery(companyId: string, deliveryId: string, _: F
     const reason = text(data, "retirementReason") as RetirementReason;
     if (!Object.hasOwn(retirementLabels, reason)) return invalid("Selecione o motivo da retirada.");
     const note = field(data, "note", "Justificativa", 500);
+    // Foto opcional (câmera ou galeria), com as mesmas regras da foto da troca.
+    const photo = await readAttachment(data, "retirementPhoto");
     const retiredAt = new Date();
-    await tx.deliveryRetirement.create({ data: { companyId, deliveryId, actorId, reason, note, retiredAt } });
+    await tx.deliveryRetirement.create({ data: { companyId, deliveryId, actorId, reason, note, retiredAt,
+      ...(photo && { photo: { create: photo.data } }) } });
     await tx.equipmentEvent.create({
       data: { companyId, subjectId: deliveryId, actorId, kind: "ITEM_RETIRED", note, occurredAt: retiredAt },
     });
@@ -457,7 +479,8 @@ async function submitRequest(companyId: string, id: string, data: FormData, repl
     const employee = scope.employee!;
     if (await tx.equipmentRequest.findUnique({ where: { companyId_id: { companyId, id }, employeeId: employee.id } })) return;
     const source = replacementForId ? await ownedDeliveryForUsage(tx, scope, replacementForId) : null;
-    const quantity = count(data);
+    // Pedido do colaborador: no máximo requestMaxQuantity un. (acima disso, o responsável registra a entrega). A troca segue a quantidade da entrega.
+    const quantity = source ? count(data) : count(data, "quantity", requestMaxQuantity);
     if (source && quantity > remainingItemQuantity(source)) {
       return invalid("A quantidade da troca ultrapassa a quantidade que ainda pode ser devolvida desta entrega.");
     }
@@ -479,6 +502,12 @@ async function submitRequest(companyId: string, id: string, data: FormData, repl
     const chosen = text(data, "contract");
     const contract = chosen ? contracts.find(({ id }) => id === chosen) : contracts.length === 1 ? contracts[0] : undefined;
     if (!contract) return invalid(contracts.length ? "Selecione um dos seus contratos." : "Seu cadastro precisa de um contrato ativo para solicitar itens.");
+    // Um pedido aberto por item e contrato: evita pedidos repetidos do mesmo item.
+    if (!source && equipmentId) {
+      const open = await tx.equipmentRequest.findFirst({ where: { companyId, employeeId: employee.id, equipmentId, contractId: contract.id,
+        status: { in: [...openRequestStatuses()] } }, select: { openedAt: true } });
+      if (open) return invalid(`Você já tem um pedido aberto deste item neste contrato (aberto em ${formatDay(brazilDay(open.openedAt))}). Acompanhe em Meus pedidos.`);
+    }
     const status = equipmentId ? await routingStatus(tx, scope, contract.unitId, equipmentId) : "WAITING_CATALOG";
     const photo = source ? await readAttachment(data, "replacementPhoto") : undefined;
     const reason = field(data, "reason", source ? "Justificativa da troca" : "Motivo", 500, Boolean(source));
@@ -532,9 +561,10 @@ export async function identifyItem(companyId: string, id: string, _: FormResult,
     const row = await tx.equipmentRequest.findFirst({ where: { ...requestWhere(scope), id, status: "WAITING_CATALOG" } });
     if (!row) return invalid("A solicitação já foi tratada ou está fora do seu escopo.");
     const equipmentId = field(data, "equipment", "Item de catálogo");
-    if (!await tx.equipment.findUnique({ where: { companyId_id: { companyId, id: equipmentId }, active: true } })) {
-      return invalid("Selecione um item ativo desta empresa.");
-    }
+    const item = await tx.equipment.findUnique({ where: { companyId_id: { companyId, id: equipmentId }, active: true }, select: { caExpiresAt: true } });
+    if (!item) return invalid("Selecione um item ativo desta empresa.");
+    // O pedido precisa terminar num item com CA válido (mesma regra do pedido do colaborador).
+    if (caExpired(item)) return invalid("Este item está com o CA vencido. Escolha um modelo com CA válido ou atualize a validade no Cadastro de itens.");
     const status = await routingStatus(tx, scope, row.unitId, equipmentId);
     await tx.equipmentRequest.update({ where: { companyId_id: { companyId, id } }, data: { equipmentId, status } });
     await tx.equipmentEvent.create({ data: { companyId, subjectId: id, actorId, kind: "ITEM_IDENTIFIED", note: equipmentId } });
@@ -580,7 +610,7 @@ export async function cancelRequestsInBatch(companyId: string, group: string, to
   redirect(`/${companyId}/solicitacoes?tratamento=${group}&cancelados=${cancelled}`);
 }
 
-async function readAttachment(data: FormData, fieldName: "proof" | "replacementPhoto" | "itemPhoto") {
+async function readAttachment(data: FormData, fieldName: "proof" | "replacementPhoto" | "retirementPhoto" | "itemPhoto") {
   const proof = fieldName === "proof";
   const error = proof ? "Selecione um comprovante PDF, PNG ou JPEG de até 3 MB." :
     "Selecione uma foto JPG, PNG ou WebP válida de até 3 MB.";
@@ -645,7 +675,8 @@ export async function registerDelivery(companyId: string, id: string, requestId:
     const request = requestId ? await tx.equipmentRequest.findFirst({
       where: { ...requestWhere(scope), id: requestId },
       include: {
-        replacementFor: { select: { id: true, employeeId: true, warehouseId: true, retirement: { select: { deliveryId: true } }, deliveredAt: true, voidedAt: true, quantity: true, returnedQuantity: true, replacedWithoutReturn: true, conferenceMissing: true } },
+        replacementFor: { select: { id: true, employeeId: true, warehouseId: true, retirement: { select: { deliveryId: true } }, deliveredAt: true, voidedAt: true, quantity: true, returnedQuantity: true, replacedWithoutReturn: true, conferenceMissing: true,
+          equipment: { select: { category: true, reusable: true } } } },
         itemReturn: { select: { returnedAt: true } },
       },
     }) : null;
@@ -669,6 +700,10 @@ export async function registerDelivery(companyId: string, id: string, requestId:
     const quantity = request?.quantity ?? count(data);
     const deliveredAt = parseDay(text(data, "deliveredAt"));
     if (deliveredAt > today) return invalid("A data da entrega não pode ser futura.");
+    // A entrega com baixa usa o saldo de hoje: no máximo deliveryMaxPastDays dias para trás. Registros mais antigos vão em "Entregas anteriores".
+    if (!paper && deliveredAt < plusDays(today, -deliveryMaxPastDays)) {
+      return invalid(`A data da entrega pode ser de até ${deliveryMaxPastDays} dias atrás. Para registros mais antigos, use "Registrar entregas anteriores".`);
+    }
     if (request && deliveredAt < brazilDay(request.openedAt)) return invalid("A data não pode ser anterior à abertura da solicitação.");
     const source = request?.replacementFor;
     if (source && request) {
@@ -686,6 +721,7 @@ export async function registerDelivery(companyId: string, id: string, requestId:
           let origin: { companyId: string; warehouseId: string; lotId: string } | null = null;
           if (condition === "apto") {
             if (source.retirement) return invalid("O item antigo foi retirado de uso. Registre a devolução para descarte.");
+            if (!itemReturnsToStock(source.equipment)) return invalid(personalUseReturn);
             const lotId = await deliveryOriginLot(tx, companyId, source.warehouseId, source.id);
             const lot = lotId && await tx.equipmentLot.findFirst({ where: { companyId, id: lotId, ...availableLotWhere(today) }, select: { id: true } });
             if (!lotId || !lot || !source.warehouseId) return invalid("O lote original do item antigo não foi identificado ou está indisponível. Registre a devolução para descarte.");
@@ -1001,7 +1037,7 @@ export async function registerIndependentReturn(companyId: string, deliveryId: s
       where: { AND: [operationalDeliveryWhere(scope), { id: deliveryId }] },
       select: { id: true, employeeId: true, equipmentId: true, warehouseId: true, historicalContractId: true, deliveredAt: true,
         quantity: true, returnedQuantity: true, replacedWithoutReturn: true, conferenceMissing: true,
-        retirement: { select: { deliveryId: true } },
+        retirement: { select: { deliveryId: true } }, equipment: { select: { category: true, reusable: true } },
         stock: { select: { warehouse: { select: { id: true, active: true, unitId: true } } } },
         historicalContract: { select: { id: true, active: true, unitId: true } },
         replacementRequests: { where: { status: { in: ["WAITING_CATALOG", "PENDING_APPROVAL", "WAITING_DELIVERY"] } }, select: { id: true }, take: 1 } },
@@ -1021,6 +1057,8 @@ export async function registerIndependentReturn(companyId: string, deliveryId: s
     if (condition !== "apto" && condition !== "indisponivel") return invalid("Selecione a condição do material.");
     // Item retirado de uso pode ser recolhido fisicamente, mas nunca volta ao saldo disponível.
     if (delivery.retirement && condition === "apto") return invalid("Este item foi retirado de uso. Registre a devolução como indisponível.");
+    // EPI de uso individual não volta ao estoque: só uniforme ou EPI marcado como reutilizável.
+    if (condition === "apto" && !itemReturnsToStock(delivery.equipment)) return invalid(personalUseReturn);
     const lotId = await deliveryOriginLot(tx, companyId, delivery.warehouseId, delivery.id);
     const origin = lotId && delivery.warehouseId ? { companyId, warehouseId: delivery.warehouseId, lotId } : null;
     if (condition === "apto") {

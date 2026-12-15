@@ -340,6 +340,13 @@ button:disabled { cursor: wait; opacity: .68; }
 .replacement-photo { display: grid; justify-items: start; gap: 8px; margin-top: 8px; }
 .replacement-photo img { display: block; width: auto; max-width: 100%; max-height: 320px; border: 1px solid var(--line); border-radius: 8px; object-fit: contain; }
 .replacement-photo button { cursor: pointer; }
+.photo-capture { position: relative; }
+.retirement-info { margin: 6px 0 0; }
+.photo-capture-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.photo-capture-actions .button { display: inline-flex; align-items: center; gap: 6px; }
+.photo-camera-button { justify-content: center; min-width: 44px; min-height: 44px; padding-inline: 10px; }
+.photo-camera-button .photo-button-icon { width: 24px; height: 24px; }
+.photo-button-icon { flex: none; width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 /* Foto do item no cadastro: tirar/escolher ou colar a imagem copiada do Google Imagens. */
 .item-photo { display: grid; gap: var(--space-2); min-width: 0; margin: 0; padding: var(--space-3) var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-panel); }
 .item-photo legend { padding: 0 6px; font-weight: 700; }
@@ -606,6 +613,8 @@ tbody tr + tr { border-top: 1px solid var(--line); }
 .feedback.success { background: var(--success-bg); color: var(--success); }
 .feedback.info { background: var(--info-bg); color: var(--info); }
 .feedback.warning { background: var(--warning-bg); color: var(--warning); }
+.item-rule-note { grid-column: 1 / -1; }
+small.item-rule-note { color: var(--muted); }
 .operation-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .row-operational-actions { align-items: center; }
 .operation-editor, .operation-feedback { margin-bottom: 16px; }
