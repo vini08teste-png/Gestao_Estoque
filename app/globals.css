@@ -622,6 +622,8 @@ small.item-rule-note { color: var(--muted); }
 .record-details { min-width: 160px; }
 .record-details summary { color: var(--brand); font-weight: 650; cursor: pointer; }
 .record-details p, .record-details .form-stack, .record-details .button { margin-top: 8px; }
+/* O botão que abre o painel (summary) fica alinhado aos vizinhos; a margem é só para o conteúdo de dentro. */
+.record-details > summary.button { margin-top: 0; }
 .personal-equipment { display: grid; align-items: start; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); }
 .personal-equipment-card { padding: var(--space-4); display: grid; gap: var(--space-2); align-content: start; justify-items: start; }
 .personal-equipment-card h3 { font-size: 1.125rem; font-weight: 700; }
