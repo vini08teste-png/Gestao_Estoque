@@ -10,7 +10,7 @@ import { canAdminister, type AccessScope } from "@/lib/auth";
 import { canCloseContract, canTransferStock, contractPending, operatingContracts } from "@/lib/contract-operations";
 import { db } from "@/lib/db";
 import { contractStockWhere, unitsWhere } from "@/lib/directory";
-import { formatDay, todayInBrazil } from "@/lib/equipment";
+import { caText, formatDay, todayInBrazil } from "@/lib/equipment";
 import { canSetContractMinimum } from "@/lib/equipment-access";
 import { availableLotWhere, effectiveMinimum, minimumSourceLabels, stockSituation } from "@/lib/stock-availability";
 import { stockContractLabel } from "@/lib/organization";
@@ -32,7 +32,7 @@ export async function StockOperation({ scope, operation, warehouseId, lotId, vie
       orderBy: [{ occurredAt: "desc" }, { id: "desc" }], take: 50 });
     const date = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short", timeZone: "America/Sao_Paulo" });
     return page("Movimentações de estoque", <section className="panel">
-      <div className="panel-heading"><h2>{position.lot.equipment.name} · {stockContractLabel(position.warehouse)}</h2><p>Até 50 registros mais recentes</p></div>
+      <div className="panel-heading"><h2>{position.lot.equipment.name} · CA {caText(position.lot.equipment.certificate)} · {stockContractLabel(position.warehouse)}</h2><p>Até 50 registros mais recentes</p></div>
       {records.length ? <div className="table-scroll" tabIndex={0} role="region" aria-label="Movimentações">
         <table><thead><tr><th scope="col">Data e hora</th><th scope="col">Operação</th><th scope="col">Quantidade</th></tr></thead>
           <tbody>{records.map((row) => <tr key={row.id}>
@@ -55,7 +55,7 @@ export async function StockOperation({ scope, operation, warehouseId, lotId, vie
     const balance = available._sum.quantity ?? 0;
     const effective = effectiveMinimum(contractSetting?.quantity, unitSetting?.quantity);
     const situation = stockSituation(balance, effective.minimum);
-    return <ContractClosureDialog back={root} title="Estoque mínimo do contrato" contract={`${item.name} · ${stockContractLabel(contract)} · ${contract.unit.name}`}>
+    return <ContractClosureDialog back={root} title="Estoque mínimo do contrato" contract={`${item.name} · CA ${caText(item.certificate)} · ${stockContractLabel(contract)} · ${contract.unit.name}`}>
       <dl className="return-summary">
         <div><dt>Estoque disponível</dt><dd>{balance} un.</dd></div>
         <div><dt>Mínimo geral do item</dt><dd>{unitSetting ? `${unitSetting.quantity} un. na unidade` : minimumSourceLabels.padrao}</dd></div>
@@ -130,7 +130,7 @@ export async function StockOperation({ scope, operation, warehouseId, lotId, vie
       <div className="panel-heading"><h2>{stock.lot.equipment.name}</h2></div>
       <ActionForm action={adjustStock.bind(null, companyId, warehouseId, lotId, stock.quantity, erase)}
         label={erase ? "Confirmar exclusão do saldo" : "Salvar quantidade"} destructive={erase}>
-        <p>{stockContractLabel(stock.warehouse)} · {stock.lot.expiresAt ? `Validade ${formatDay(stock.lot.expiresAt)}` : "Sem validade informada"}</p>
+        <p>CA {caText(stock.lot.equipment.certificate)} · {stockContractLabel(stock.warehouse)} · {stock.lot.expiresAt ? `Validade ${formatDay(stock.lot.expiresAt)}` : "Sem validade informada"}</p>
         {erase ? <p>O saldo desta posição passa de {stock.quantity} para zero. As movimentações ficam registradas.</p> :
           <label className="field">Quantidade correta<input name="quantity" type="number" min="0" max="2147483647" defaultValue={stock.quantity} required /></label>}
       </ActionForm>
@@ -176,7 +176,7 @@ export async function StockOperation({ scope, operation, warehouseId, lotId, vie
         const cancel = pending && (approve || row.requesterId === viewerId);
         return <article className="panel request-card" key={row.id}>
           <h3>{row.equipment.name} · {row.quantity} un.</h3>
-          <p>{stockContractLabel(row.origin)} → {stockContractLabel(row.destination)}</p>
+          <p>CA {caText(row.equipment.certificate)} · {stockContractLabel(row.origin)} → {stockContractLabel(row.destination)}</p>
           <p>{row.cancelledAt ? "Cancelada" : row.executedAt ? "Concluída" : "Aguardando autorização"}</p>
           {(approve || cancel) && <details className="record-details"><summary>Ações</summary>
             {approve && <ActionForm action={resolveStockTransfer.bind(null, companyId, row.id, false)} label="Autorizar e transferir" />}

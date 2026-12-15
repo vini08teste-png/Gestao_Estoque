@@ -7,7 +7,7 @@ import { SidebarToggle } from "@/components/sidebar-toggle";
 import { WorkspaceNavLink } from "@/components/workspace-nav-link";
 import { WorkspaceMobileMenu, WorkspaceNavGroup } from "@/components/workspace-navigation";
 import { canAdminister, type AccessScope } from "@/lib/auth";
-import { deliveryHistoryTitle, inventoryTitle, itemCatalogTitle, personalEquipmentTitle, personalRequestsTitle, roles } from "@/lib/organization";
+import { deliveryHistoryTitle, inventoryTitle, itemCatalogTitle, itemShowcaseTitle, personalEquipmentTitle, personalRequestsTitle, roles } from "@/lib/organization";
 import { handlesStock, hasPersonalEquipment } from "@/lib/equipment-access";
 import { canViewReports } from "@/lib/reporting";
 import { workspaceLocation, workspaceOpenRequests, workspacePendingReceipts } from "@/lib/workspace-context";
@@ -26,6 +26,7 @@ export const sections = {
   solicitacoes: "Solicitações",
   "meus-epis": personalEquipmentTitle,
   "minhas-solicitacoes": personalRequestsTitle,
+  catalogo: itemShowcaseTitle,
   alertas: "Alertas",
   relatorios: "Relatórios",
   "regras-aprovacao": "Regras de aprovação",
@@ -48,6 +49,7 @@ const sectionIcons: Record<Section, string> = {
   solicitacoes: "list_alt",
   "meus-epis": "shield",
   "minhas-solicitacoes": "receipt_long",
+  catalogo: "category",
   alertas: "notifications",
   relatorios: "receipt_long",
   "regras-aprovacao": "rule",
@@ -73,7 +75,7 @@ export async function Workspace({ scope, companies, section, unitId, contractId,
   const base = `/${company}`;
   const groups: { heading: string; items: MenuItem[]; collapsible?: boolean }[] = [
     { heading: "Principal", items: ["dashboard"] },
-    { heading: "Minha área", items: personal ? ["meus-epis", ...(employee ? ["minhas-solicitacoes", "colaboradores"] as const : [])] : [] },
+    { heading: "Minha área", items: personal ? ["meus-epis", ...(employee ? ["minhas-solicitacoes", "catalogo", "colaboradores"] as const : [])] : [] },
     { heading: "Operação", items: employee ? [] : ["solicitacoes", ...(stock ? ["estoque"] as const : []), "entregas", "alertas"] },
     { heading: "Organização", items: employee ? [] : ["colaboradores", "unidades", ...(stock ? ["contratos"] as const : [])] },
     { heading: "Controle", items: reports ? ["relatorios"] : [] },
@@ -145,7 +147,7 @@ export async function Workspace({ scope, companies, section, unitId, contractId,
         <main className="content" id="conteudo" tabIndex={-1}>{children}</main>
         {employee && <div className="employee-navigation" role="navigation" aria-label="Área do colaborador">
           {([["dashboard", "Início", 0, ""], ["meus-epis", personalEquipmentTitle, receipts, "a confirmar"],
-            ["minhas-solicitacoes", "Pedidos", requests, "em aberto"]] as const).map(([item, title, value, pending]) =>
+            ["minhas-solicitacoes", "Pedidos", requests, "em aberto"], ["catalogo", "Catálogo", 0, ""]] as const).map(([item, title, value, pending]) =>
             <Link key={item} className="employee-nav-link" aria-current={section === item ? "page" : undefined}
               href={item === "dashboard" ? base : `${base}/${item}`}>
               <Icon name={sectionIcons[item]} /><span>{title}</span>

@@ -2,8 +2,9 @@
 
 import { useId, useState } from "react";
 
-export function RequestEquipmentField({ options }: { options: { id: string; name: string }[] }) {
-  const [choice, setChoice] = useState(options.length ? "" : "__other");
+export function RequestEquipmentField({ options, selected = "" }: { options: { id: string; name: string }[]; selected?: string }) {
+  // "selected" vem do Catálogo de itens ("Solicitar este item"); só vale se o item estiver na lista.
+  const [choice, setChoice] = useState(options.length ? options.some(({ id }) => id === selected) ? selected : "" : "__other");
   const [query, setQuery] = useState("");
   const itemId = useId();
   const normalize = (value: string) => value.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLocaleLowerCase("pt-BR").trim();

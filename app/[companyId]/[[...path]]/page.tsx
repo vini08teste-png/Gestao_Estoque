@@ -7,14 +7,13 @@ import { ActionForm } from "@/components/action-form";
 import { Catalog, Deliveries, ExpectedItems, Inventory, Requests, Rules } from "@/components/equipment-pages";
 import { EmployeeContractFields } from "@/components/employee-contract-fields";
 import { withoutContractKey } from "@/lib/contract-requests";
-import { EquipmentConference } from "@/components/equipment-conference";
 import { Alerts, Dashboard, Reports } from "@/components/reporting-pages";
 import { RowActions } from "@/components/row-actions";
 import { TeamOverview } from "@/components/team-overview";
 import { PageHeading as Heading } from "@/components/ui/page-heading";
 import { sections, Workspace, type Section } from "@/components/workspace";
+import { ItemShowcase } from "@/components/item-showcase";
 import { canAdminister, requireScope, type AccessScope } from "@/lib/auth";
-import { canCheckEquipment } from "@/lib/equipment-access";
 import { db } from "@/lib/db";
 import { canAddEmployees, canGrantSupervisorAccess, contractIdentity, contractStockWhere, employeeContractsWhere, employeeContractLinksSelect, employeeHasDependencies, employeeRemovalSelect, employeesWhere, managedContracts, unitsWhere } from "@/lib/directory";
 import { companyBrands, employeeCompanyName, isCompany, roles } from "@/lib/organization";
@@ -105,7 +104,6 @@ async function Employees({ scope, edit, supervisorAccess, query, status, filters
   const team = scope.role === "MANAGER" || scope.role === "SUPERVISOR";
   const title = scope.role === "EMPLOYEE" ? "Meu cadastro" : scope.role === "SUPERVISOR" ? "Minha equipe" : team ? "Equipe" : "Colaboradores";
   const remove = typeof filters.apagar === "string" ? filters.apagar : "";
-  if (typeof filters.conferir === "string" && filters.conferir) return <EquipmentConference scope={scope} employeeId={filters.conferir} />;
   if (remove) {
     if (!admin) notFound();
     const person = await db.employee.findUnique({
@@ -270,8 +268,6 @@ async function Employees({ scope, edit, supervisorAccess, query, status, filters
             <RowActions id={`employee-actions-${person.id}`} label={`Ações de ${person.name}`}>
               <Link className="text-action" href={`/${companyId}/entregas?q=${encodeURIComponent(person.registration)}`}>Ver histórico</Link>
               <Link className="text-action" href={`/${companyId}/relatorios?tipo=ficha&colaborador=${encodeURIComponent(person.id)}`}>Abrir ficha individual</Link>
-              {person.active && canCheckEquipment(scope) && <Link className="text-action" aria-label={`Conferir EPIs de ${person.name}`}
-                href={`${base}?conferir=${encodeURIComponent(person.id)}`}>Conferir EPIs</Link>}
               <EditLink base={base} id={person.id} label={person.name} />
               <Link className="text-action" aria-label={`Configurar acesso de ${person.name}`}
                 href={`/${companyId}/usuarios?${person.scope ? `edit=${encodeURIComponent(person.scope.userId)}` :
@@ -415,7 +411,7 @@ async function Company({ scope, feedback }: { scope: AccessScope; feedback: stri
     <>
       <Heading title="Empresa" description={companyBrands[scope.companyId].label} />
       <section className="panel editor" aria-label="Dados da empresa">
-        <ActionForm action={saveCompany.bind(null, scope.companyId)} continueLabel="Salvar e continuar">
+        <ActionForm action={saveCompany.bind(null, scope.companyId)}>
           <TextField name="name" label="Nome de exibição" value={scope.company.name} />
         </ActionForm>
       </section>
@@ -490,9 +486,10 @@ export default async function CompanyPage({ params, searchParams }: {
       unit={typeof search.unidade === "string" ? search.unidade.slice(0, 120) : ""}
       treatment={typeof search.tratamento === "string" ? search.tratamento : ""}
       cancelled={typeof search.cancelados === "string" && /^\d{1,5}$/.test(search.cancelados) ? Number(search.cancelados) : 0} />,
-    "meus-epis": <Deliveries scope={scope} create={false} requestId="" registered="" personal retired={search.retirado === "1"} />,
+    "meus-epis": <Deliveries scope={scope} create={false} requestId="" registered="" personal retired={search.retirado === "1"} refused={search.naoconfirmado === "1"} />,
     "minhas-solicitacoes": <Requests scope={scope} edit={edit} status={typeof search.status === "string" ? search.status : ""}
-      sent={search.enviada === "1"} personal />,
+      sent={search.enviada === "1"} personal item={typeof search.item === "string" ? search.item.slice(0, 120) : ""} />,
+    catalogo: <ItemShowcase scope={scope} query={query} />,
     alertas: <Alerts scope={scope} query={search} />,
     relatorios: <Reports scope={scope} query={search} />,
     "regras-aprovacao": <Rules scope={scope} />,

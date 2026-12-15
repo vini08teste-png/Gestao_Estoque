@@ -102,7 +102,8 @@ test("contrato sem saldo aparece e a entrega anterior preserva o saldo", async (
   await signOut(page);
   await signIn(page, scenario.employeeAccount);
   await page.goto("/tsa/meus-epis");
-  await expect(page.getByRole("region", { name: "Registros anteriores a conferir" }).getByText("Aceito automaticamente")).toBeVisible();
+  // Entregas anteriores contam direto como em uso (a conferência saiu do sistema).
+  await expect(page.getByRole("region", { name: "Itens em uso" }).getByText("Aceito automaticamente").first()).toBeVisible();
   await expect(page.getByRole("button", { name: "Confirmo que recebi" })).toHaveCount(0);
   expect((await page.request.get("/tsa/entregas?edit=ficha")).status()).toBe(404);
   await db.$transaction([
@@ -473,11 +474,14 @@ test("colaborador retira item vencido de uso e justifica a troca sem apagar a en
   await expect(cards.first()).toContainText("Vencido");
   const selected = await cards.first().getAttribute("id");
   const card = page.locator(`[id="${selected}"]`);
-  await card.getByText("Mais opções", { exact: true }).click();
-  await card.getByText("Retirar de uso", { exact: true }).click();
-  await card.locator("select[name=retirementReason]").selectOption("EXPIRED");
-  await card.getByLabel("Justificativa da retirada").fill("Validade conferida na etiqueta do lote.");
-  await card.getByRole("button", { name: "Confirmar retirada" }).click();
+  await expect(card.getByRole("button", { name: "Solicitar troca" })).toHaveCount(0);
+  await card.getByRole("button", { name: "Retirar de uso", exact: true }).click();
+  const exit = card.getByRole("dialog", { name: "Retirar de uso" });
+  await expect(exit.locator("select[name=retirementReason]").locator("option")).toHaveText(
+    ["Selecione", "Precisa de troca", "Fora da validade", "Dano ou desgaste", "Outro motivo"]);
+  await exit.locator("select[name=retirementReason]").selectOption("EXPIRED");
+  await exit.getByLabel("Justificativa da retirada").fill("Validade conferida na etiqueta do lote.");
+  await exit.getByRole("button", { name: "Confirmar retirada" }).click();
   await expect(page.getByRole("status")).toContainText("Item retirado de uso");
   await expect(card).toHaveCount(0);
   await expect(cards).toHaveCount(1);
@@ -513,10 +517,11 @@ test("troca aceita só foto e restringe a visualização ao solicitante e à equ
   await signIn(page, scenario.employeeAccount);
   await page.goto("/tsa/meus-epis");
   const card = page.locator(`#entrega-${source.id}`);
-  const trigger = card.getByRole("button", { name: "Solicitar troca", exact: true });
+  // Troca é um dos motivos do "Retirar de uso", a única ação do item em uso.
+  const trigger = card.getByRole("button", { name: "Retirar de uso", exact: true });
   const before = await card.boundingBox();
   await trigger.click();
-  const dialog = page.getByRole("dialog", { name: "Solicitar troca", exact: true });
+  const dialog = page.getByRole("dialog", { name: "Retirar de uso", exact: true });
   await expect(dialog).toBeVisible();
   expect((await card.boundingBox())?.height).toBe(before?.height);
   await page.keyboard.press("Escape");
@@ -525,6 +530,8 @@ test("troca aceita só foto e restringe a visualização ao solicitante e à equ
   await page.setViewportSize({ width: 360, height: 640 });
   await trigger.click();
   await expect(dialog).toBeVisible();
+  await dialog.locator("select[name=retirementReason]").selectOption("TROCA");
+  await expect(dialog.getByRole("button", { name: "Enviar pedido de troca" })).toBeVisible();
   const modal = await dialog.boundingBox();
   expect(modal!.x + modal!.width).toBeLessThanOrEqual(360);
   expect(modal!.y + modal!.height).toBeLessThanOrEqual(640);
@@ -667,7 +674,7 @@ test("colaborador terceirizado pode liderar a equipe da unidade onde atua", asyn
   await page.getByLabel("Função").fill("COLABORADOR");
   await page.locator('select[name="equipment"]').selectOption(scenario.hidden.item.id);
   await page.getByLabel("Quantidade").fill("2");
-  await page.getByRole("button", { name: "Salvar e continuar" }).click();
+  await page.getByRole("button", { name: "Salvar", exact: true }).click();
   await expect(page.getByRole("status")).toHaveText("Alterações salvas.");
   await db.warehouse.update({ where: { companyId_id: { companyId, id: scenario.warehouse.id } }, data: { contractNumber: "CTR-CADASTRO" } });
   await page.goto("/tsa/colaboradores?edit=novo");
@@ -719,7 +726,7 @@ test("colaborador terceirizado pode liderar a equipe da unidade onde atua", asyn
   await page.locator('input[name="confirmation"]').fill(newPassword);
   await page.getByRole("button", { name: "Salvar nova senha" }).click();
   await expect(page).toHaveURL(/\/tsa$/);
-  await expect(page.getByRole("heading", { name: "Visão geral" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: /^Olá, \S+!$/ })).toBeVisible();
   const currentSession = await page.context().storageState();
   const sessionCookie = (state: typeof currentSession) => state.cookies.find(({ name }) => name === "epi-session")?.value;
   expect(sessionCookie(currentSession)).toBeTruthy();
@@ -785,7 +792,7 @@ test("o gestor define um mínimo na unidade e o alerta usa o saldo elegível", a
   await units.selectOption(scenario.unit.id);
   await page.locator('select[name="equipment"]').selectOption(scenario.hidden.item.id);
   await page.getByLabel(/Quantidade mínima/).fill("20");
-  await page.getByRole("button", { name: "Salvar e continuar" }).click();
+  await page.getByRole("button", { name: "Salvar", exact: true }).click();
   await expect(page.getByRole("status")).toHaveText("Alterações salvas.");
   await page.goto("/tsa/alertas?tipo=estoque");
   // Nenhum contrato da unidade tem o item: a unidade recebe um único alerta, em vez de um por contrato.
@@ -1125,7 +1132,7 @@ test("troca registra a data de devolução e conserva o saldo do item recebido p
     deliveryId: original.id, returnedAt: new Date("2025-04-11"), quantity: 1, actorId: scenario.operator.id,
   } });
   expect(await balance()).toBe(3);
-  await expect(page.getByRole("row").filter({ hasText: originalItem.name })).toContainText("11/04/2025");
+  // A data de devolução aparece no relatório de entregas e na ficha (o histórico não tem mais a coluna "Situação do item").
   await page.goto("/tsa/relatorios");
   const deliveries = page.getByRole("table", { name: "Entregas" });
   const delivery = deliveries.getByRole("row").filter({ hasText: originalItem.name });

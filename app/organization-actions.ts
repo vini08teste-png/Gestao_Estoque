@@ -55,7 +55,7 @@ export async function saveCompany(companyId: string, _: FormResult, data: FormDa
     const name = required(data, "name", "o nome");
     await tx.company.update({ where: { id: companyId }, data: { name } });
   });
-  return finishSave(result, data, `/${companyId}`);
+  return result; // Fica na tela da Empresa e mostra "Alterações salvas."
 }
 
 /**
@@ -98,7 +98,7 @@ export async function saveAlertDays(companyId: string, _: FormResult, data: Form
     }
     await tx.company.update({ where: { id: companyId }, data: { alertDays } });
   });
-  return finishSave(result, data, `/${companyId}/alertas`);
+  return result; // Fica em Alertas e mostra "Alterações salvas."
 }
 
 export async function saveUnit(companyId: string, id: string | null, _: FormResult, data: FormData) {

@@ -98,30 +98,30 @@ export async function stockAlerts(scope: AccessScope, unitId = "", contractId = 
   const ids = contracts.map(({ id }) => id);
   const [stocks, unitSettings, contractSettings] = await Promise.all([
     db.stock.findMany({ where: { companyId, warehouseId: { in: ids }, lot: { equipment: { active: true } } },
-      select: { warehouseId: true, quantity: true, lot: { select: { expiresAt: true, blocked: true, equipment: { select: { id: true, name: true } } } } } }),
+      select: { warehouseId: true, quantity: true, lot: { select: { expiresAt: true, blocked: true, equipment: { select: { id: true, name: true, certificate: true } } } } } }),
     db.stockMinimum.findMany({ where: { companyId, unitId: { in: [...new Set(contracts.map(({ unitId }) => unitId))] }, equipment: { active: true } },
-      select: { unitId: true, equipmentId: true, quantity: true, equipment: { select: { name: true } } } }),
+      select: { unitId: true, equipmentId: true, quantity: true, equipment: { select: { name: true, certificate: true } } } }),
     db.contractStockMinimum.findMany({ where: { companyId, warehouseId: { in: ids }, equipment: { active: true } },
-      select: { warehouseId: true, equipmentId: true, quantity: true, equipment: { select: { name: true } } } }),
+      select: { warehouseId: true, equipmentId: true, quantity: true, equipment: { select: { name: true, certificate: true } } } }),
   ]);
   const byId = new Map(contracts.map((contract) => [contract.id, contract]));
-  const rows = new Map<string, { warehouseId: string; unitId: string; equipmentId: string; equipment: string; quantity: number }>();
-  const entry = (warehouseId: string, equipmentId: string, equipment: string, unitId = byId.get(warehouseId)!.unitId) => {
+  const rows = new Map<string, { warehouseId: string; unitId: string; equipmentId: string; equipment: string; certificate: string | null; quantity: number }>();
+  const entry = (warehouseId: string, equipmentId: string, { name: equipment, certificate }: { name: string; certificate: string | null }, unitId = byId.get(warehouseId)!.unitId) => {
     const key = warehouseId ? contractBalanceKey(warehouseId, equipmentId) : stockKey(unitId, equipmentId);
-    const row = rows.get(key) ?? { warehouseId, unitId, equipmentId, equipment, quantity: 0 };
+    const row = rows.get(key) ?? { warehouseId, unitId, equipmentId, equipment, certificate, quantity: 0 };
     rows.set(key, row);
     return row;
   };
   for (const row of stocks) {
-    const balance = entry(row.warehouseId, row.lot.equipment.id, row.lot.equipment.name);
+    const balance = entry(row.warehouseId, row.lot.equipment.id, row.lot.equipment);
     if (!row.lot.blocked && (!row.lot.expiresAt || row.lot.expiresAt >= today)) balance.quantity += row.quantity;
   }
-  for (const row of contractSettings) entry(row.warehouseId, row.equipmentId, row.equipment.name);
+  for (const row of contractSettings) entry(row.warehouseId, row.equipmentId, row.equipment);
   // O mínimo geral só gera alerta nos contratos que têm ou já tiveram posição do item (ou mínimo próprio).
   // Sem nenhum contrato com o item, a unidade recebe um único alerta, em vez de um por contrato.
   const withItem = new Set([...rows.values()].map((row) => stockKey(row.unitId, row.equipmentId)));
   for (const row of unitSettings) {
-    if (!contractId && !withItem.has(stockKey(row.unitId, row.equipmentId))) entry("", row.equipmentId, row.equipment.name, row.unitId);
+    if (!contractId && !withItem.has(stockKey(row.unitId, row.equipmentId))) entry("", row.equipmentId, row.equipment, row.unitId);
   }
   const unitNames = new Map(contracts.map((contract) => [contract.unitId, contract.unit.name]));
   const unitMinimum = new Map(unitSettings.map((row) => [stockKey(row.unitId, row.equipmentId), row.quantity]));
@@ -141,15 +141,15 @@ export async function stockDemand(scope: AccessScope, unitId = "") {
     where: { AND: [requestWhere(scope), { unit: { active: true }, employee: { active: true },
       ...(unitId && { unitId }), status: "WAITING_DELIVERY", equipment: { active: true } }] },
     select: { unitId: true, contractId: true, contract: { select: { contractNumber: true } }, unit: { select: { name: true } },
-      equipment: { select: { id: true, name: true } }, quantity: true },
+      equipment: { select: { id: true, name: true, certificate: true } }, quantity: true },
   });
   if (!requests.length) return [];
-  const totals = new Map<string, { unit: string; equipment: string; requested: number }>();
+  const totals = new Map<string, { unit: string; equipment: string; certificate: string | null; requested: number }>();
   for (const row of requests) {
     if (!row.equipment) continue;
     const key = row.contractId ? contractBalanceKey(row.contractId, row.equipment.id) : stockKey(row.unitId, row.equipment.id);
     const unit = row.contract?.contractNumber ? `${row.unit.name} · ${row.contract.contractNumber}` : row.unit.name;
-    const total = totals.get(key) ?? { unit, equipment: row.equipment.name, requested: 0 };
+    const total = totals.get(key) ?? { unit, equipment: row.equipment.name, certificate: row.equipment.certificate, requested: 0 };
     total.requested += row.quantity;
     totals.set(key, total);
   }

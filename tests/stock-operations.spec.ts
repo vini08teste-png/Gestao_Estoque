@@ -116,9 +116,11 @@ test("uso soma entregas complementares e a troca sem devolução não inventa re
     };
     const logout = () => page.locator(".sidebar").getByRole("button", { name: "Sair" }).click();
     const inUse = page.getByRole("region", { name: "Itens em uso" });
+    // Soma a "Quantidade" dos cards em uso (o texto de total saiu da tela).
+    const unitsInUse = async () => (await inUse.locator("article dl > div:first-child dd").allInnerTexts()).reduce((sum, value) => sum + Number(value), 0);
     await login(scenario.employeeAccount);
     await page.goto("/tsa/meus-epis");
-    await expect(inUse).toContainText("3 unidades registradas em uso.");
+    await expect.poll(unitsInUse).toBe(3);
     await logout();
     await login(scenario.operator);
     await page.goto(`/tsa/entregas?solicitacao=${request.id}`);
@@ -142,10 +144,10 @@ test("uso soma entregas complementares e a troca sem devolução não inventa re
     await logout();
     await login(scenario.employeeAccount);
     await page.goto("/tsa/meus-epis");
-    await expect(inUse).toContainText("2 unidades registradas em uso.");
+    await expect.poll(unitsInUse).toBe(2);
     const pending = page.getByRole("region", { name: "Aguardando confirmação" });
     await pending.getByRole("button", { name: "Confirmo que recebi" }).click();
-    await expect(inUse).toContainText("3 unidades registradas em uso.");
+    await expect.poll(unitsInUse).toBe(3);
   } finally { await db.$disconnect(); }
 });
 

@@ -15,39 +15,31 @@ export const retirementLabels: Record<RetirementReason, string> = {
   OTHER: "Outro motivo",
 };
 
+/** Coluna "CA" das listas de itens: uniforme e item sem CA aparecem com "—". */
+/** Endereço da foto do item; leva parte do hash para o navegador poder guardar a imagem até ela mudar. */
+export const itemPhotoUrl = (companyId: string, item: { id: string; photo: { sha256: string } | null }) =>
+  item.photo ? `/fotos-de-itens/${companyId}/${encodeURIComponent(item.id)}?v=${item.photo.sha256.slice(0, 12)}` : undefined;
+export const caText = (certificate: string | null | undefined) => certificate?.trim() || "—";
+
+/** Opção extra no "Retirar de uso" do item em uso: não retira, abre o pedido de troca (o item segue em uso até a substituição). */
+export const replacementReason = { id: "TROCA", name: "Precisa de troca" } as const;
+
 type ItemQuantity = { quantity: number; returnedQuantity: number; replacedWithoutReturn?: number; conferenceMissing?: number };
 
 export function itemsInUse<T extends ItemQuantity & { retirement: object | null }>(deliveries: T[]) {
   return deliveries.filter((row) => !row.retirement && remainingItemQuantity(row) > 0);
 }
 
+/**
+ * Unidades ainda com o colaborador. "conferenceMissing" vem da antiga conferência de entregas anteriores, que saiu do
+ * sistema: as unidades marcadas como não localizadas continuam descontadas, porque o banco exige esse saldo nas devoluções.
+ */
 export function remainingItemQuantity(row: ItemQuantity) {
   return Math.max(0, row.quantity - row.returnedQuantity - (row.replacedWithoutReturn ?? 0) - (row.conferenceMissing ?? 0));
 }
 
-export const tracksUsage = (row: { trackedUsage: boolean; conferenceRevision: number }) => row.trackedUsage || row.conferenceRevision > 0;
-
-/** Quantidade de uma entrega anterior que pode ser conferida: o registrado menos devoluções e trocas sem devolução. */
-export const conferenceEligible = (row: { quantity: number; returnedQuantity: number; replacedWithoutReturn?: number }) =>
-  Math.max(0, row.quantity - row.returnedQuantity - (row.replacedWithoutReturn ?? 0));
-
-/**
- * Distribui a quantidade localizada entre as entregas de origem de um item.
- * As unidades não localizadas são atribuídas primeiro às entregas mais antigas,
- * e as localizadas permanecem nas mais recentes. A lista deve vir em ordem cronológica.
- */
-export function allocateConference<T extends { eligible: number }>(rows: T[], located: number) {
-  let missing = Math.max(0, rows.reduce((sum, row) => sum + row.eligible, 0) - located);
-  return rows.map((row) => {
-    const taken = Math.min(row.eligible, missing);
-    missing -= taken;
-    return { row, missing: taken, located: row.eligible - taken };
-  });
-}
-
 export const receiptClosureReasons = { desligamento: "Desligamento", "sem-contato": "Impossibilidade de contato", outro: "Outro" };
 export const administrativelyClosedReceipt = "Encerrado administrativamente — recebimento não confirmado";
-export const unregisteredLimit = 1000;
 
 const dayFormat = new Intl.DateTimeFormat("pt-BR", { timeZone: "UTC" });
 export const formatDay = (date: Date) => dayFormat.format(date);

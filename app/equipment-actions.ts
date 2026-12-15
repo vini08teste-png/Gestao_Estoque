@@ -12,9 +12,8 @@ import { attachmentLimit, replacementPhotoTypes } from "@/lib/attachment-limits"
 import { db } from "@/lib/db";
 import { canCloseContract, canTransferStock, contractPending, operatingContracts } from "@/lib/contract-operations";
 import { contractStockWhere, employeeContractsWhere, employeesWhere, managedContracts, unitsWhere } from "@/lib/directory";
-import { canCheckEquipment, canCloseReceipt, canSetContractMinimum, canSetStockMinimum, deliveryCorrectionFields, handlesStock, hasPersonalEquipment, operationalDeliveryWhere, ownEmployeeId, requestWhere } from "@/lib/equipment-access";
-import { allocateConference, brazilDay, jobTitleKey, receiptClosureReasons, remainingItemQuantity, retirementLabels, todayInBrazil, unregisteredLimit } from "@/lib/equipment";
-import { conferenceGroups, conferenceOrder, conferenceRowSelect, conferenceWhere } from "@/lib/equipment-check";
+import { canCloseReceipt, canSetContractMinimum, canSetStockMinimum, deliveryCorrectionFields, handlesStock, hasPersonalEquipment, operationalDeliveryWhere, ownEmployeeId, requestWhere } from "@/lib/equipment-access";
+import { brazilDay, jobTitleKey, receiptClosureReasons, remainingItemQuantity, replacementReason, retirementLabels, todayInBrazil } from "@/lib/equipment";
 import { closedContractReturn, deliveryOriginLot } from "@/lib/delivery-returns";
 import { isTreatmentGroup, treatmentGroups, treatmentToken, treatmentWhere } from "@/lib/request-treatment";
 import { text, type FormResult } from "@/lib/forms";
@@ -121,8 +120,13 @@ async function resolveEquipment(tx: Prisma.TransactionClient, companyId: string,
 export async function saveEquipment(companyId: string, id: string | null, _: FormResult, data: FormData) {
   const result = await mutate(companyId, id ? canAdminister : handlesStock, async (tx) => {
     const values = { ...equipmentValues(data), active: data.get("active") === "on" };
-    if (id) await tx.equipment.update({ where: { companyId_id: { companyId, id } }, data: values });
-    else await tx.equipment.create({ data: { companyId, ...values } });
+    // Foto do item (tirada no celular, arquivo ou imagem colada do Google), já reduzida no navegador.
+    const photo = await readAttachment(data, "itemPhoto");
+    const equipmentId = id ? (await tx.equipment.update({ where: { companyId_id: { companyId, id } }, data: values, select: { id: true } })).id :
+      (await tx.equipment.create({ data: { companyId, ...values }, select: { id: true } })).id;
+    const key = { companyId_equipmentId: { companyId, equipmentId } };
+    if (photo) await tx.equipmentPhoto.upsert({ where: key, create: { companyId, equipmentId, ...photo.data }, update: photo.data });
+    else if (id && data.get("removePhoto") === "on") await tx.equipmentPhoto.deleteMany({ where: { companyId, equipmentId } });
   });
   return finishSave(result, data, `/${companyId}/epis`);
 }
@@ -350,7 +354,7 @@ export async function saveStockMinimum(companyId: string, _: FormResult, data: F
     if (before !== quantity) await tx.equipmentEvent.create({ data: { companyId, actorId, subjectId: unitId, kind: "STOCK_MINIMUM_CHANGED",
       note: JSON.stringify({ level: "unidade", unitId, equipmentId, before, after: quantity }) } });
   });
-  return finishSave(result, data, `/${companyId}/estoque?acao=minimos#minimos-cadastrados`);
+  return result; // Um botão só: fica na lista e mostra "Alterações salvas."
 }
 
 export async function resetStockMinimum(companyId: string, unitId: string, equipmentId: string, _: FormResult) {
@@ -381,7 +385,7 @@ export async function saveExpectedItem(companyId: string, _: FormResult, data: F
     if (existing) await tx.expectedItem.update({ where: { companyId_id: { companyId, id: existing.id } }, data: { quantity } });
     else await tx.expectedItem.create({ data: { ...target, quantity } });
   });
-  return finishSave(result, data, `/${companyId}/itens-esperados#itens-configurados`);
+  return result;
 }
 
 export async function removeExpectedItem(companyId: string, id: string, _: FormResult, _data: FormData) {
@@ -399,7 +403,7 @@ export async function saveRule(companyId: string, _: FormResult, data: FormData)
     if (previous) await tx.approvalRule.update({ where: { id: previous.id }, data: { required } });
     else await tx.approvalRule.create({ data: { companyId, unitId, equipmentId, required } });
   });
-  return finishSave(result, data, `/${companyId}/regras-aprovacao#regras-cadastradas`);
+  return result;
 }
 
 const supervisor = (scope: AccessScope) => scope.company.requestApprovalEnabled && scope.role === "SUPERVISOR" &&
@@ -443,7 +447,8 @@ export async function retireDelivery(companyId: string, deliveryId: string, _: F
       data: { companyId, subjectId: deliveryId, actorId, kind: "ITEM_RETIRED", note, occurredAt: retiredAt },
     });
   });
-  if (result.success) redirect(`/${companyId}/meus-epis?retirado=1`);
+  // "Não confirmar" (item aguardando confirmação) usa a mesma retirada, com aviso próprio na volta.
+  if (result.success) redirect(`/${companyId}/meus-epis?${text(data, "naoConfirmado") === "1" ? "naoconfirmado" : "retirado"}=1`);
   return result;
 }
 
@@ -513,6 +518,12 @@ export async function requestReplacement(companyId: string, deliveryId: string, 
   return submitRequest(companyId, id, data, deliveryId);
 }
 
+/** "Retirar de uso" do item em uso: o motivo "Precisa de troca" abre o pedido de troca; os demais retiram o item. */
+export async function retireOrReplace(companyId: string, deliveryId: string, id: string, state: FormResult, data: FormData) {
+  if (text(data, "retirementReason") === replacementReason.id) return submitRequest(companyId, id, data, deliveryId);
+  return retireDelivery(companyId, deliveryId, state, data);
+}
+
 export async function identifyItem(companyId: string, id: string, _: FormResult, data: FormData) {
   return mutate(companyId, handlesStock, async (tx, scope, actorId) => {
     const row = await tx.equipmentRequest.findFirst({ where: { ...requestWhere(scope), id, status: "WAITING_CATALOG" } });
@@ -566,7 +577,7 @@ export async function cancelRequestsInBatch(companyId: string, group: string, to
   redirect(`/${companyId}/solicitacoes?tratamento=${group}&cancelados=${cancelled}`);
 }
 
-async function readAttachment(data: FormData, fieldName: "proof" | "replacementPhoto") {
+async function readAttachment(data: FormData, fieldName: "proof" | "replacementPhoto" | "itemPhoto") {
   const proof = fieldName === "proof";
   const error = proof ? "Selecione um comprovante PDF, PNG ou JPEG de até 3 MB." :
     "Selecione uma foto JPG, PNG ou WebP válida de até 3 MB.";
@@ -959,84 +970,6 @@ export async function voidDelivery(companyId: string, id: string, _: FormResult,
   });
   if (result.success) redirect(`/${companyId}/entregas?registrada=apagada`);
   return result;
-}
-
-async function checkableEmployee(tx: Prisma.TransactionClient, scope: AccessScope, employeeId: string) {
-  const employee = await tx.employee.findFirst({ where: { ...employeesWhere(scope), id: employeeId, active: true }, select: { id: true } });
-  if (!employee) return invalid("Colaborador ativo indisponível no seu escopo.");
-  return employee;
-}
-
-/**
- * Conferência inicial de um item: registra quantas unidades das entregas anteriores continuam com o colaborador.
- * Não altera estoque, entregas originais, confirmações ou comprovantes. A falta é atribuída às entregas mais antigas.
- */
-export async function checkEmployeeEquipment(companyId: string, employeeId: string, equipmentId: string, token: string, _: FormResult, data: FormData) {
-  return mutate(companyId, canCheckEquipment, async (tx, scope, actorId) => {
-    await checkableEmployee(tx, scope, employeeId);
-    const groups = conferenceGroups(await tx.delivery.findMany({
-      where: conferenceWhere(scope, employeeId, equipmentId), select: conferenceRowSelect, orderBy: conferenceOrder,
-    }));
-    const group = groups[0];
-    if (!group) return invalid("Não há entregas anteriores deste item para conferir no seu escopo.");
-    if (group.token !== token) return invalid("O registro mudou. Atualize a página e confira novamente.");
-    if (group.openReplacement) return invalid("Há uma troca em aberto para este item. Conclua ou cancele a troca antes da conferência.");
-    const raw = text(data, "located");
-    const located = Number(raw);
-    if (!/^\d+$/.test(raw) || located > group.eligible) {
-      return invalid(`Informe quantas unidades estão com o colaborador, de 0 a ${group.eligible}.`);
-    }
-    const allocation = allocateConference(group.rows, located);
-    if (group.fullyChecked && allocation.every(({ row, missing }) => row.conferenceMissing === missing)) {
-      return invalid("A conferência já está registrada com essa quantidade.");
-    }
-    const checkedAt = new Date();
-    const changes = allocation.filter(({ row, missing }) => row.conferenceRevision === 0 || row.conferenceMissing !== missing);
-    for (const { row, missing } of changes) {
-      const updated = await tx.delivery.updateMany({
-        where: { companyId, id: row.id, conferenceRevision: row.conferenceRevision, conferenceMissing: row.conferenceMissing },
-        data: { conferenceRevision: { increment: 1 }, conferenceMissing: missing, conferenceAt: checkedAt },
-      });
-      if (updated.count !== 1) return invalid("O registro mudou. Atualize a página e confira novamente.");
-    }
-    const correction = group.rows.some((row) => row.conferenceRevision > 0);
-    const kind = correction ? "EQUIPMENT_CHECK_CORRECTED" : "EQUIPMENT_CHECKED";
-    const summary = { employeeId, equipmentId, eligible: group.eligible,
-      before: correction ? { located: group.located, notLocated: group.notLocated, pending: group.pending } : null,
-      after: { located, notLocated: group.eligible - located } };
-    await tx.equipmentEvent.create({ data: { companyId, actorId, subjectId: employeeId, kind, occurredAt: checkedAt,
-      note: JSON.stringify({ ...summary, deliveries: allocation.map(({ row, missing, located }) => ({
-        deliveryId: row.id, eligible: row.eligible, before: row.conferenceRevision ? row.eligible - row.conferenceMissing : null, located, missing,
-      })) }) } });
-    await tx.equipmentEvent.createMany({ data: changes.map(({ row, missing, located }) => ({
-      companyId, actorId, subjectId: row.id, kind, occurredAt: checkedAt,
-      note: JSON.stringify({ employeeId, equipmentId, eligible: row.eligible,
-        before: row.conferenceRevision ? { located: row.eligible - row.conferenceMissing, missing: row.conferenceMissing } : null,
-        after: { located, missing } }),
-    })) });
-  });
-}
-
-/** Itens encontrados com o colaborador sem entrega registrada. Fica apenas identificado; nenhuma entrega é criada. */
-export async function saveUnregisteredEquipment(companyId: string, employeeId: string, _: FormResult, data: FormData) {
-  return mutate(companyId, canCheckEquipment, async (tx, scope, actorId) => {
-    await checkableEmployee(tx, scope, employeeId);
-    const equipmentId = field(data, "equipment", "Item");
-    const raw = text(data, "quantity");
-    const quantity = Number(raw);
-    if (!/^\d+$/.test(raw) || quantity > unregisteredLimit) return invalid(`Informe uma quantidade de 0 a ${unregisteredLimit}. Use 0 para remover a identificação.`);
-    if (!await tx.equipment.findUnique({ where: { companyId_id: { companyId, id: equipmentId } }, select: { id: true } })) {
-      return invalid("Selecione um item desta empresa.");
-    }
-    const key = { companyId, employeeId, equipmentId };
-    const before = await tx.unregisteredEquipment.findUnique({ where: { companyId_employeeId_equipmentId: key }, select: { quantity: true } });
-    if ((before?.quantity ?? 0) === quantity) return invalid("Essa quantidade já está registrada.");
-    if (quantity) await tx.unregisteredEquipment.upsert({ where: { companyId_employeeId_equipmentId: key },
-      create: { ...key, quantity, actorId }, update: { quantity, actorId, recordedAt: new Date() } });
-    else await tx.unregisteredEquipment.delete({ where: { companyId_employeeId_equipmentId: key } });
-    await tx.equipmentEvent.create({ data: { companyId, actorId, subjectId: employeeId, kind: "UNREGISTERED_EQUIPMENT_RECORDED",
-      note: JSON.stringify({ equipmentId, before: before?.quantity ?? 0, after: quantity }) } });
-  });
 }
 
 export async function closeUnconfirmedReceipt(companyId: string, id: string, _: FormResult, data: FormData) {

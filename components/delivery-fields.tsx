@@ -7,7 +7,7 @@ import { contractNumberLabel, stockContractLabel } from "@/lib/organization";
 
 type Person = { id: string; name: string; unitId: string; contractId: string | null; unit: { name: string }; contractLinks: { warehouseId: string }[] };
 type Warehouse = { id: string; name: string; contractNumber: string | null; unitId: string };
-type Item = { id: string; name: string };
+type Item = { id: string; name: string; certificate?: string | null };
 type StockOption = { warehouseId: string; item: Item; quantity: number };
 
 export function DeliveryFields({ companyId, people, warehouses, stocks, items, today, request, paper, employeeId, requireLinkedContract }: {
@@ -85,7 +85,7 @@ export function DeliveryFields({ companyId, people, warehouses, stocks, items, t
       <select id={itemFieldId} name="equipment" value={itemId} onChange={(event) => setItem(event.target.value)}
         aria-describedby={quantityAvailable === undefined ? undefined : itemFieldId + "-help"} required disabled={!warehouse}>
         <option value="" disabled>{!warehouse ? "Selecione primeiro o contrato" : itemOptions.length ? "Selecione o EPI ou uniforme" : "Nenhum item disponível"}</option>
-        {itemOptions.map(({ id, name }) => <option value={id} key={id}>{name}</option>)}
+        {itemOptions.map(({ id, name, certificate }) => <option value={id} key={id}>{name}{certificate ? ` · CA ${certificate}` : ""}</option>)}
       </select>
       {quantityAvailable !== undefined && <small id={itemFieldId + "-help"}>Saldo disponível neste contrato: {quantityAvailable} un.</small>}
     </div>}

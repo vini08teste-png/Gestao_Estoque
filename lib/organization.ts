@@ -27,6 +27,8 @@ export function stockContractLabel(stock: { contractNumber: string | null; name:
   return stock.contractNumber ?? `${stock.name} · Contrato não informado`;
 }
 export const itemCatalogTitle = "Cadastro de itens";
+/** Vitrine dos itens com foto, só para o colaborador (o cadastro e a foto ficam em "Cadastro de itens"). */
+export const itemShowcaseTitle = "Catálogo de itens";
 
 export const operationRequestTab = (role: Role) => role === "SUPERVISOR" ? "Da equipe" : role === "ADMIN" ? "Da operação" : "Para atender";
 

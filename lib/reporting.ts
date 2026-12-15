@@ -4,8 +4,8 @@ import type { Prisma } from "@/generated/prisma/client";
 import type { AccessScope } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { contractStockWhere, employeesWhere, unitsWhere } from "@/lib/directory";
-import { conferenceQueue, operationalDeliveryWhere, ownEmployeeId, pendingReceiptWhere, personalDeliveryWhere, requestWhere } from "@/lib/equipment-access";
-import { administrativelyClosedReceipt, brazilDay, formatDay, plusDays, remainingItemQuantity, requestLabels, todayInBrazil } from "@/lib/equipment";
+import { operationalDeliveryWhere, ownEmployeeId, pendingReceiptWhere, personalDeliveryWhere, requestWhere } from "@/lib/equipment-access";
+import { administrativelyClosedReceipt, brazilDay, caText, formatDay, plusDays, requestLabels, todayInBrazil } from "@/lib/equipment";
 import { contractNumberLabel } from "@/lib/organization";
 import { historicalReceiptLabel, receiptSignaturePath } from "@/lib/receipt-signature";
 
@@ -33,6 +33,7 @@ export type Deadline = {
   id: string;
   kind: AlertKind;
   equipment: string;
+  certificate: string | null;
   reference: string;
   unit: string;
   due: Date;
@@ -131,16 +132,16 @@ export async function listDeadlines(scope: AccessScope, {
       select: {
         warehouseId: true, lotId: true,
         warehouse: { select: { contractNumber: true, unit: { select: { name: true } } } },
-        lot: { select: { expiresAt: true, equipment: { select: { name: true } } } },
+        lot: { select: { expiresAt: true, equipment: { select: { name: true, certificate: true } } } },
       },
     }) : [],
   ]);
   const result: Deadline[] = [
     ...certificates.flatMap((row) => row.caExpiresAt && row.certificate ? [{
-      id: row.id, kind: "ca" as const, equipment: row.name, reference: row.certificate, unit: "", due: row.caExpiresAt,
+      id: row.id, kind: "ca" as const, equipment: row.name, certificate: row.certificate, reference: row.certificate, unit: "", due: row.caExpiresAt,
     }] : []),
     ...lots.flatMap((row) => row.lot.expiresAt ? [{
-      id: row.warehouseId + "/" + row.lotId, kind: "lote" as const, equipment: row.lot.equipment.name,
+      id: row.warehouseId + "/" + row.lotId, kind: "lote" as const, equipment: row.lot.equipment.name, certificate: row.lot.equipment.certificate,
       reference: row.warehouse.contractNumber ?? "", unit: row.warehouse.unit.name, due: row.lot.expiresAt,
     }] : []),
   ];
@@ -158,7 +159,7 @@ async function deliveredItems(scope: AccessScope, filters: Filters, kind: Report
     ] },
     select: {
       id: true, deliveredAt: true, quantity: true, returnedQuantity: true, contractNumber: true,
-      receiptClosureReason: true, conferenceAt: true, conferenceMissing: true, trackedUsage: true,
+      receiptClosureReason: true,
       employee: { select: { name: true, registration: true, unit: { select: { name: true } } } },
       equipment: { select: { name: true, certificate: true, measureUnit: true } },
       stock: { select: { warehouse: { select: { contractNumber: true, unit: { select: { name: true } } } } } },
@@ -196,9 +197,7 @@ export async function individualReportRows(scope: AccessScope, filters: Filters,
     } : "";
     const receipt = row.receipt ? row.receipt.historical ? "Registro anterior" : formatDay(brazilDay(row.receipt.confirmedAt)) :
       row.receiptClosureReason ? administrativelyClosedReceipt : row.stock ? "Aguardando confirmação" : "";
-    const conference = row.conferenceAt && !row.trackedUsage ? ` · Conferido em ${formatDay(brazilDay(row.conferenceAt))}` +
-      (row.conferenceMissing ? ` (${row.conferenceMissing} não localizada(s))` : "") : "";
-    return [quantity, measure, item, ca, contract, delivery, signature, returned, "", receipt + conference];
+    return [quantity, measure, item, ca, contract, delivery, signature, returned, "", receipt];
   }) };
 }
 
@@ -211,9 +210,9 @@ export async function reportRows(scope: AccessScope, kind: ReportKind, filters: 
     const rows = await listDeadlines(scope, { unit, cutoff: end });
     const today = todayInBrazil();
     return {
-      columns: ["Empresa", "Tipo de alerta", "Item", "Referência", "Unidade", "Prazo", "Situação"],
+      columns: ["Empresa", "Tipo de alerta", "Item", "CA", "Contrato", "Unidade", "Prazo", "Situação"],
       rows: rows.filter((row) => inPeriod(row.due)).map((row) => [
-        company, alertLabels[row.kind], row.equipment, row.reference, row.unit, formatDay(row.due),
+        company, alertLabels[row.kind], row.equipment, caText(row.certificate), row.kind === "lote" ? row.reference || "Não informado" : "—", row.unit, formatDay(row.due),
         deadlineStatus(row, today, scope.company.alertDays).label,
       ]),
     };
@@ -233,26 +232,23 @@ export async function reportRows(scope: AccessScope, kind: ReportKind, filters: 
   const requests = await db.equipmentRequest.findMany({
     where: { ...unitRequestWhere(scope, unit), status: { in: [...openRequestStatuses()] } },
     select: { openedAt: true, requestedItem: true, status: true, quantity: true,
-      unit: { select: { name: true } }, employee: { select: { name: true, registration: true } }, equipment: { select: { name: true } } },
+      unit: { select: { name: true } }, employee: { select: { name: true, registration: true } }, equipment: { select: { name: true, certificate: true } } },
     orderBy: [{ openedAt: "desc" }, { id: "desc" }],
   });
-  const toReview = await conferenceQueue({ AND: [unitDeliveryWhere(scope, unit), { deliveredAt: { gte: begin, lte: end } }] });
   const pending = [
     ...requests.map((row) => ({
       date: brazilDay(row.openedAt), type: "Solicitação", unit: row.unit.name, employee: row.employee,
-      equipment: row.equipment?.name ?? row.requestedItem ?? "", quantity: row.quantity, status: requestLabels[row.status],
+      equipment: row.equipment?.name ?? row.requestedItem ?? "", certificate: row.equipment?.certificate, quantity: row.quantity, status: requestLabels[row.status],
     })),
     ...deliveries.map((row) => ({
       date: row.deliveredAt, type: "Recebimento", unit: row.stock?.warehouse.unit.name ?? row.historicalContract?.unit.name ?? row.employee.unit.name, employee: row.employee,
-      equipment: row.equipment.name, quantity: row.quantity, status: "Aguardando confirmação",
+      equipment: row.equipment.name, certificate: row.equipment.certificate, quantity: row.quantity, status: "Aguardando confirmação",
     })),
-    ...toReview.map((row) => ({ date: row.deliveredAt, type: "Conferência", unit: row.stock?.warehouse.unit.name ?? row.historicalContract?.unit.name ?? row.employee.unit.name,
-      employee: row.employee, equipment: row.equipment.name, quantity: remainingItemQuantity(row), status: "Aguardando conferência" })),
   ];
   return {
-    columns: ["Empresa", "Unidade", "Tipo", "Colaborador", "Item", "Quantidade", "Data", "Situação"],
+    columns: ["Empresa", "Unidade", "Tipo", "Colaborador", "Item", "CA", "Quantidade", "Data", "Situação"],
     rows: pending.filter((row) => inPeriod(row.date)).sort((a, b) => b.date.getTime() - a.date.getTime()).map((row) => [
-      company, row.unit, row.type, row.employee, row.equipment, row.quantity, formatDay(row.date), row.status,
+      company, row.unit, row.type, row.employee, row.equipment, caText(row.certificate), row.quantity, formatDay(row.date), row.status,
     ]),
   };
 }

@@ -202,6 +202,7 @@ model Equipment {
   stockMinimums StockMinimum[]
   unregistered     UnregisteredEquipment[]
   contractMinimums ContractStockMinimum[]
+  photo       EquipmentPhoto?
 
   @@id([companyId, id])
   @@index([companyId, name])
@@ -530,6 +531,19 @@ model DeliveryProof {
   delivery   Delivery @relation(fields: [companyId, deliveryId], references: [companyId, id], onDelete: Restrict)
 
   @@id([companyId, deliveryId])
+}
+
+/// Foto do item no catálogo (tirada no celular, arquivo ou imagem colada do Google), reduzida no navegador.
+model EquipmentPhoto {
+  companyId   String
+  equipmentId String
+  mime        String
+  sha256      String
+  content     Bytes
+  updatedAt   DateTime @default(now()) @updatedAt
+  equipment   Equipment @relation(fields: [companyId, equipmentId], references: [companyId, id], onDelete: Restrict)
+
+  @@id([companyId, equipmentId])
 }
 
 model ReplacementPhoto {

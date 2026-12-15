@@ -12,17 +12,16 @@ import { PageHeading } from "@/components/ui/page-heading";
 import { canAdminister, type AccessScope } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { contractStockWhere, employeesWhere, unitsWhere } from "@/lib/directory";
-import { conferenceQueue, handlesStock, hasPersonalEquipment, pendingReceiptWhere } from "@/lib/equipment-access";
-import { administrativelyClosedReceipt, formatDay, inputDay, plusDays, remainingItemQuantity, requestLabels, todayInBrazil } from "@/lib/equipment";
+import { handlesStock, ownEmployeeId, pendingReceiptWhere, personalDeliveryWhere } from "@/lib/equipment-access";
+import { caText, formatDay, inputDay, plusDays, todayInBrazil } from "@/lib/equipment";
 import { isCompany, personalEquipmentTitle, roles } from "@/lib/organization";
-import { historicalReceiptLabel } from "@/lib/receipt-signature";
 import { defaultStockMinimum, minimumSourceLabels, requestStockAvailability, stockAlerts, stockBalances, stockDemand } from "@/lib/stock-availability";
 import { personalEquipmentSummary } from "@/lib/personal-equipment-summary";
 import {
   alertKind, alertLabels, canViewReports, deadlineStatus, listDeadlines, openRequestStatuses,
   individualReport, individualReportLabel, individualReportRows, reportFilters, reportKind, reportLabels, reportRows,
   reportingEmployees, reportingUnits, unitDeliveryWhere, unitRequestWhere,
-  type AlertKind, type Deadline, type Query,
+  type Deadline, type Query,
 } from "@/lib/reporting";
 
 const params = (values: Record<string, string>) => "?" + new URLSearchParams(Object.entries(values).filter(([, value]) => value)).toString();
@@ -32,18 +31,6 @@ function UnitSelect({ units, selected }: { units: { id: string; name: string }[]
     <option value="">Todas as unidades autorizadas</option>
     {units.map((unit) => <option value={unit.id} key={unit.id}>{unit.name}</option>)}
   </select></label>;
-}
-
-function AlertCards({ rows, root, selectedUnit }: {
-  rows: Deadline[]; root: string; selectedUnit: string;
-}) {
-  const types = Object.keys(alertLabels) as AlertKind[];
-  return <div className="stats">
-    {types.map((type) => <Link key={type} className="stat" href={root + params({ tipo: type, unidade: selectedUnit })}>
-      <span className="metric-label">{alertLabels[type]}</span>
-      <strong className="metric-value">{rows.filter((row) => row.kind === type).length}</strong>
-    </Link>)}
-  </div>;
 }
 
 type StockShortages = Awaited<ReturnType<typeof stockAlerts>>;
@@ -67,21 +54,49 @@ function StockPriority({ rows, href }: { rows: StockShortages; href: string }) {
   </section>;
 }
 
+/** Faixa de urgência para CA vencido ou perto de vencer, no mesmo visual do estoque baixo ou zerado. */
+function CaPriority({ rows, today, thresholds, href }: { rows: Deadline[]; today: Date; thresholds: number[]; href: string }) {
+  const status = rows.filter((row) => row.kind === "ca").map((row) => deadlineStatus(row, today, thresholds));
+  const expired = status.filter(({ label }) => label === "Vencido").length;
+  const soon = status.filter(({ label, tone }) => label !== "Vencido" && (tone === "danger" || tone === "warning")).length;
+  if (!expired && !soon) return null;
+  return <section className={`panel stock-priority${expired ? " stock-priority-zero" : ""}`} aria-labelledby="ca-priority-heading">
+    <Icon name="shield" />
+    <div><h2 id="ca-priority-heading">{expired ? "Urgente: CA fora da validade" : "CA perto de vencer"}</h2>
+      <div className="stock-shortage-counts">
+        {expired > 0 && <span className="badge deadline-danger">{expired} {expired === 1 ? "EPI com CA vencido" : "EPIs com CA vencido"}</span>}
+        {soon > 0 && <span className="badge deadline-warning">{soon} {soon === 1 ? "vence" : "vencem"} em até {thresholds[0]} dias</span>}
+      </div>
+    </div>
+    <Link className="button" href={href} aria-label="Ver EPIs com CA vencido ou perto de vencer">Ver itens</Link>
+  </section>;
+}
+
+/** O que é do próprio usuário (gestor, R.O. ou administrador que também recebe EPI), separado da equipe. */
+async function ownEquipment(scope: AccessScope, employeeId: string) {
+  const [receipts, requests, summary] = await Promise.all([
+    pendingReceiptWhere(personalDeliveryWhere(scope)).then((where) => db.delivery.count({ where })),
+    db.equipmentRequest.count({ where: { companyId: scope.companyId, employeeId, status: { in: [...openRequestStatuses()] } } }),
+    personalEquipmentSummary(scope),
+  ]);
+  return { receipts, requests, summary };
+}
+
 export async function Dashboard({ scope, unitId = "" }: { scope: AccessScope; unitId?: string }) {
   const personal = scope.role === "EMPLOYEE";
   const base = `/${scope.companyId}`;
   const today = todayInBrazil();
+  // Quem também recebe EPI vê os seus itens à parte, no topo; os números da equipe deixam de contar os dele.
+  const ownId = !personal && scope.role !== "WAREHOUSE" ? ownEmployeeId(scope) : "";
+  const notOwn = ownId ? { employeeId: { not: ownId } } : {};
+  const minePromise = ownId ? ownEquipment(scope, ownId) : null;
   const unitOptions = personal ? [] : await reportingUnits(scope);
   const unit = unitOptions.some(({ id }) => id === unitId) ? unitId : "";
-  const deliveryScope = unitDeliveryWhere(scope, unit, personal);
-  const openRequests = { ...unitRequestWhere(scope, unit, personal), status: { in: [...openRequestStatuses()] } };
+  const deliveryScope = { AND: [unitDeliveryWhere(scope, unit, personal), notOwn] };
+  const openRequests = { ...unitRequestWhere(scope, unit, personal), status: { in: [...openRequestStatuses()] }, ...notOwn };
   const unconfirmed = await pendingReceiptWhere(deliveryScope);
-  const deliveryFields = {
-    id: true, quantity: true, returnedQuantity: true, replacedWithoutReturn: true, deliveredAt: true, warehouseId: true, receiptClosureReason: true, receipt: { select: { historical: true } },
-    employee: { select: { name: true } }, equipment: { select: { name: true } },
-  } as const;
   const operationalQueue = scope.role === "SUPERVISOR" || scope.role === "WAREHOUSE";
-  const [deadlines, shortages, demand, requests, receipts, deliveries, employees, latest, pendingRequests, pendingReceipts, summary, contracts, units, queue] = await Promise.all([
+  const [deadlines, shortages, demand, requests, receipts, deliveries, employees, summary, contracts, units, queue] = await Promise.all([
     listDeadlines(scope, { unit }),
     personal ? [] : stockAlerts(scope, unit),
     personal ? [] : stockDemand(scope, unit),
@@ -89,21 +104,6 @@ export async function Dashboard({ scope, unitId = "" }: { scope: AccessScope; un
     db.delivery.count({ where: unconfirmed }),
     personal ? 0 : db.delivery.count({ where: { AND: [deliveryScope, { deliveredAt: { gte: plusDays(today, -29), lte: today } }] } }),
     scope.role !== "WAREHOUSE" && !personal ? db.employee.count({ where: { ...employeesWhere(scope), active: true, ...(unit && { unitId: unit }) } }) : 0,
-    db.delivery.findMany({
-      where: deliveryScope, select: deliveryFields, take: 4,
-      orderBy: [{ deliveredAt: "desc" }, { createdAt: "desc" }, { id: "desc" }],
-    }),
-    db.equipmentRequest.findMany({
-      where: openRequests, take: 2, orderBy: [{ openedAt: "desc" }, { id: "desc" }],
-      select: {
-        id: true, quantity: true, status: true, requestedItem: true,
-        employee: { select: { name: true } }, equipment: { select: { name: true } },
-      },
-    }),
-    db.delivery.findMany({
-      where: unconfirmed, select: deliveryFields, take: 2,
-      orderBy: [{ deliveredAt: "desc" }, { createdAt: "desc" }, { id: "desc" }],
-    }),
     personal ? personalEquipmentSummary(scope) : null,
     ["ADMIN", "MANAGER"].includes(scope.role) && handlesStock(scope) ? db.warehouse.count({ where: { companyId: scope.companyId, ...contractStockWhere(scope), active: true, unit: { ...unitsWhere(scope), active: true, ...(unit && { id: unit }) } } }) : 0,
     scope.role === "ADMIN" && handlesStock(scope) ? db.unit.count({ where: { ...unitsWhere(scope), active: true } }) : 0,
@@ -124,9 +124,18 @@ export async function Dashboard({ scope, unitId = "" }: { scope: AccessScope; un
     `${base}/alertas?tipo=demanda`, "list_alt"] as const;
   const receiptPath = personal ? `${base}/meus-epis${receipts ? "#itens-a-confirmar" : ""}` :
     team ? `${base}/colaboradores?pendencia=confirmacao` : reportLink("pendencias");
-  const reviewTotal = personal ? summary?.toReview ?? 0 : (await conferenceQueue(deliveryScope)).reduce((sum, row) => sum + remainingItemQuantity(row), 0);
+  const mine = await minePromise;
+  const myCards = mine ? [
+    ["Recebimentos a confirmar", mine.receipts, `${base}/meus-epis${mine.receipts ? "#itens-a-confirmar" : ""}`, "inventory_2"],
+    ["Unidades de itens em uso", mine.summary?.inUse ?? 0, `${base}/meus-epis#itens-em-uso`, "shield"],
+    ["Meus pedidos em aberto", mine.requests, `${base}/minhas-solicitacoes?status=aberto`, "receipt_long"],
+    ...(mine.summary?.applicable ? [["Itens esperados em falta", mine.summary.missing.length, `${base}/meus-epis#itens-esperados`, "list_alt"] as const] : []),
+  ] as const : [];
+  const summaryTitle = personal ? "Meu resumo" : scope.role === "MANAGER" || scope.role === "SUPERVISOR" ? "Da sua equipe" :
+    scope.role === "ADMIN" ? "Da operação" : "Resumo da operação";
   const cards = personal ? [
-    ["Recebimentos a confirmar", receipts, receiptPath, "inventory_2"],
+    // Com recebimento pendente, a faixa "Recebimento pendente" já mostra o número e leva à confirmação.
+    ...(receipts ? [] : [["Recebimentos a confirmar", receipts, receiptPath, "inventory_2"] as const]),
     ["Unidades de itens em uso", summary?.inUse ?? 0, `${base}/meus-epis#itens-em-uso`, "shield"],
     ["Meus pedidos em aberto", pending, `${base}/minhas-solicitacoes?status=aberto`, "receipt_long"],
     ...(summary?.applicable ? [["Itens esperados em falta", summary.missing.length, `${base}/meus-epis#itens-esperados`, "list_alt"] as const] : []),
@@ -147,128 +156,75 @@ export async function Dashboard({ scope, unitId = "" }: { scope: AccessScope; un
     ...(handlesStock(scope) ? [["Contratos ativos", contracts, `${base}/contratos`, "domain"] as const] : []),
     ...(scope.role === "ADMIN" && handlesStock(scope) ? [["Unidades ativas", units, `${base}/unidades`, "corporate_fare"] as const] : []),
   ] as const;
-  const taskLinks = {
-    ADMIN: [["Gerenciar acessos", "/usuarios"], ["Consultar estoque", "/estoque"]],
-    MANAGER: [["Ver equipe", "/colaboradores"], ["Consultar estoque", "/estoque"]],
-    SUPERVISOR: [approval ? ["Aprovar pedidos", "/solicitacoes?status=PENDING_APPROVAL"] : ["Ver fila de entregas", "/solicitacoes?status=WAITING_DELIVERY"],
-      ["Ver minha equipe", "/colaboradores"], ["Ver itens faltantes", "/colaboradores?pendencia=faltantes"], ["Consultar estoque", "/estoque"]],
-    WAREHOUSE: [["Ver fila de entregas", "/solicitacoes?status=WAITING_DELIVERY"], ["Registrar entrada", "/estoque?acao=entrada"]],
-    EMPLOYEE: [["Solicitar item", "/minhas-solicitacoes?edit=novo"], [personalEquipmentTitle, "/meus-epis"]],
-  }[scope.role];
+  // Todos são recebidos pelo primeiro nome ("Olá, Maria!"), no computador e no celular; o administrador mantém "Visão geral".
+  const firstName = scope.name.trim().split(/\s+/)[0] ?? "";
+  // Nomes vêm muitas vezes em maiúsculas (JOÃO → João); siglas com ponto, como R.O., ficam como estão.
+  const displayName = firstName.includes(".") ? firstName :
+    firstName.charAt(0).toLocaleUpperCase("pt-BR") + firstName.slice(1).toLocaleLowerCase("pt-BR");
+  const greeting = scope.role === "ADMIN" ? "Visão geral" : displayName ? `Olá, ${displayName}!` : "Olá!";
   /** Leva o filtro de unidade da Visão geral para as telas que o aceitam. */
   const withUnit = (href: string) => {
     if (!unit || !/^\/[^/]+\/(alertas|relatorios|colaboradores|estoque|solicitacoes)(\?|#|$)/.test(href)) return href;
     const [path, hash = ""] = href.split("#");
     return `${path}${path.includes("?") ? "&" : "?"}unidade=${encodeURIComponent(unit)}${hash && `#${hash}`}`;
   };
-  const requestPath = `${base}/${personal ? "minhas-solicitacoes" : "solicitacoes"}`;
-  const historyPath = `${base}/${personal ? "meus-epis" : "entregas"}`;
-  const detail = (person: string, quantity: number) => personal ? `Qtd. ${quantity}` : `${person} · Qtd. ${quantity}`;
   return <div className={`dashboard${personal ? " dashboard-personal" : ""}`}>
     <section className="hero">
       <div>
-        <h1>{personal ? <><span className="dashboard-desktop">Visão geral</span><span className="dashboard-mobile">Olá, {scope.name.trim().split(/\s+/)[0]}!</span></> : "Visão geral"}</h1>
-        <p><span className={personal ? "dashboard-desktop" : undefined}>Acompanhe as entregas, as solicitações e os prazos de EPI.</span>
-          {personal && <span className="dashboard-mobile">Acompanhe seus equipamentos.</span>}</p>
+        <h1>{greeting}</h1>
+        <p>{personal ? "Acompanhe seus equipamentos." : "Acompanhe as entregas, as solicitações e os prazos de EPI."}</p>
         <p className={`hero-context${personal ? " dashboard-desktop" : ""}`}>{scope.company.name} · <strong>{roles[scope.role]}</strong></p>
       </div>
       {!personal && unitOptions.length > 0 && <form action={base} aria-label="Filtrar visão geral por unidade">
         <DashboardUnitSelect units={unitOptions} selected={unit} />
       </form>}
     </section>
-    {personal && receipts > 0 && <section className="dashboard-mobile mobile-receipt" aria-labelledby="mobile-receipt-title">
-      <h2 id="mobile-receipt-title"><Icon name="inventory_2" />Recebimento pendente</h2>
-      <p>{receipts === 1 ? "Você tem 1 entrega para confirmar." : `Você tem ${receipts} entregas para confirmar.`}</p>
-      <Link className="button primary" href={receiptPath}>Conferir recebimento</Link>
+    {/* Colaborador: a mesma tela no computador e no celular — o que pede ação primeiro, sem repetir outras telas. */}
+    {personal && receipts > 0 && <section className="personal-receipt" aria-labelledby="personal-receipt-title">
+      <Icon name="inventory_2" />
+      <div><h2 id="personal-receipt-title">Recebimento pendente</h2>
+        <p>{receipts === 1 ? "Você tem 1 entrega para confirmar." : `Você tem ${receipts} entregas para confirmar.`}</p></div>
+      <Link className="button primary" href={receiptPath}>Confirmar recebimento</Link>
     </section>}
-    {personal && <div className="operation-actions personal-home-actions dashboard-desktop">
-      {taskLinks.map(([label, path], index) => <Link className={`button${index === 0 ? " primary" : ""}`} href={base + path} key={path}>{label}</Link>)}
-    </div>}
-    {!personal && <StockPriority rows={shortages} href={withUnit(`${base}/alertas?tipo=estoque`)} />}
-    <section className="dashboard-overview" aria-labelledby="dashboard-summary">
+    {personal && <Link className="button primary personal-request" href={`${base}/minhas-solicitacoes?edit=novo`}>Solicitar EPI</Link>}
+    {mine && <section className="dashboard-overview" aria-labelledby="dashboard-mine">
       <div className="section-row">
-        <h2 id="dashboard-summary">{personal ? "Meu resumo" : "Resumo da operação"}</h2>
-        {!personal && <Link className="text-action" href={`${base}/relatorios`}>Abrir relatórios</Link>}
+        <div><h2 id="dashboard-mine">{personalEquipmentTitle}</h2>
+          <p>Só o que é seu: os EPIs que você recebeu e os pedidos que você fez.</p></div>
+        <div className="operation-actions">
+          <Link className="text-action" href={`${base}/minhas-solicitacoes?edit=novo`}>Solicitar item</Link>
+          <Link className="text-action" href={`${base}/meus-epis`}>Abrir {personalEquipmentTitle}</Link>
+        </div>
       </div>
-      <div className={`stats task-stats ${personal ? "personal-alerts" : ""}`}>{[...cards, ...(!personal ? [demandCard] : []),
-        ...(reviewTotal ? [["Unidades a conferir", reviewTotal, personal ? `${base}/meus-epis#itens-a-conferir` : team ? `${base}/colaboradores?pendencia=conferencia` : reportLink("pendencias"), "shield"] as const] : [])].map(([label, value, href, icon], index) => <Link className={`stat task-stat${personal && index === 0 && receipts > 0 ? " dashboard-desktop" : ""}`} key={label} href={withUnit(href)}>
+      <div className="stats task-stats personal-alerts">{myCards.map(([label, value, href, icon]) => <Link className="stat task-stat" key={label} href={href}>
         <span className="task-stat-icons"><span><Icon name={icon} /></span><Icon name="expand_more" /></span>
         <strong className="metric-value">{value}</strong><span className="metric-label">{label}</span>
       </Link>)}</div>
-      <div className="dashboard-summary-grid">
-        <section className="panel dashboard-summary-panel">
-          <header className="panel-heading"><h3>Pendências</h3>
-            <Link className="text-action" href={personal ? requestPath : reportLink("pendencias")}>
-              {personal ? "Meus pedidos" : "Ver relatório"}
-            </Link>
-          </header>
-          {pendingRequests.length || pendingReceipts.length ? <ul className="dashboard-summary-list">
-            {pendingRequests.map((row) => <li key={`request-${row.id}`}>
-              <Link href={requestPath + params({ status: row.status })}>
-                <span><strong>{row.equipment?.name ?? row.requestedItem}</strong><small>{detail(row.employee.name, row.quantity)}</small></span>
-                <span className="badge">{requestLabels[row.status]}</span>
-              </Link>
-            </li>)}
-            {pendingReceipts.map((row) => <li key={`receipt-${row.id}`}>
-              <Link href={personal ? `${base}/meus-epis#entrega-${row.id}` : receiptPath}>
-                <span><strong>{row.equipment.name}</strong><small>{detail(row.employee.name, remainingItemQuantity(row))}</small></span>
-                <span className="badge deadline-warning">Aguardando confirmação</span>
-              </Link>
-            </li>)}
-          </ul> : <p className="empty">Nenhuma pendência no seu escopo.</p>}
-        </section>
-        <section className="panel dashboard-summary-panel">
-          <header className="panel-heading"><h3>Histórico</h3>
-            <Link className="text-action" href={historyPath}>{personal ? personalEquipmentTitle : "Ver histórico"}</Link>
-          </header>
-          {latest.length ? <ul className="dashboard-summary-list">
-            {latest.map((row) => <li key={row.id}>
-              <div>
-                <span><strong>{row.equipment.name}</strong><small>{detail(row.employee.name, row.quantity)} · {formatDay(row.deliveredAt)}</small></span>
-                {row.receiptClosureReason ? <span className="badge">{administrativelyClosedReceipt}</span> : row.returnedQuantity === row.quantity ? <span className="badge">Devolvido para descarte</span> :
-                  <span className={`badge ${row.receipt ? "active" : row.warehouseId ? "deadline-warning" : ""}`}>
-                    {row.receipt?.historical ? historicalReceiptLabel : row.receipt ? "Confirmado" :
-                      row.warehouseId ? "Aguardando confirmação" : "Entrega anterior"}
-                  </span>}
-              </div>
-            </li>)}
-          </ul> : <p className="empty">Nenhuma entrega registrada.</p>}
-        </section>
+    </section>}
+    <section className="dashboard-overview" aria-labelledby="dashboard-summary">
+      <div className="section-row">
+        <div><h2 id="dashboard-summary">{summaryTitle}</h2>
+          {mine && <p>{scope.role === "ADMIN" ? "Números da operação" : "Colaboradores que você acompanha"}, sem contar os seus EPIs.</p>}</div>
+        {!personal && <Link className="text-action" href={`${base}/relatorios`}>Abrir relatórios</Link>}
       </div>
+      {!personal && <CaPriority rows={deadlines} today={today} thresholds={scope.company.alertDays} href={withUnit(`${base}/alertas?tipo=ca`)} />}
+      {!personal && <StockPriority rows={shortages} href={withUnit(`${base}/alertas?tipo=estoque`)} />}
+      <div className={`stats task-stats ${personal ? "personal-alerts" : ""}`}>{[...cards, ...(!personal ? [demandCard] : [])].map(([label, value, href, icon]) => <Link className="stat task-stat" key={label} href={withUnit(href)}>
+        <span className="task-stat-icons"><span><Icon name={icon} /></span><Icon name="expand_more" /></span>
+        <strong className="metric-value">{value}</strong><span className="metric-label">{label}</span>
+      </Link>)}</div>
     </section>
-    {personal && <Link className="dashboard-mobile button primary mobile-request" href={`${base}/minhas-solicitacoes?edit=novo`}>Solicitar EPI</Link>}
-    {personal && <section className="dashboard-mobile mobile-equipment" aria-labelledby="mobile-equipment-title">
-      <h2 id="mobile-equipment-title">Meus equipamentos</h2>
+    {personal && <section className="home-equipment" aria-labelledby="home-equipment-title">
+      <h2 id="home-equipment-title">Meus equipamentos</h2>
       {summary?.items.length ? <ul>{summary.items.slice(0, 3).map((item) => <li key={item.id}>
-        <Link className="panel mobile-equipment-row" href={`${base}/meus-epis#entrega-${item.id}`}>
-          <span className="mobile-equipment-icon"><Icon name="shield" /></span>
-          <span><strong>{item.name}</strong><small>{item.quantity} {item.quantity === 1 ? "unidade" : "unidades"} · Em uso</small></span>
-          <span className="mobile-equipment-arrow"><Icon name="expand_more" /></span>
+        <Link className="panel home-equipment-row" href={`${base}/meus-epis#entrega-${item.id}`}>
+          <span className="home-equipment-icon"><Icon name="shield" /></span>
+          <span><strong>{item.name}</strong><small>CA {caText(item.certificate)} · {item.quantity} {item.quantity === 1 ? "unidade" : "unidades"} · Em uso</small></span>
+          <span className="home-equipment-arrow"><Icon name="expand_more" /></span>
         </Link>
       </li>)}</ul> : <p className="panel empty">Nenhum equipamento em uso no momento.</p>}
       {summary && summary.items.length > 3 && <Link className="text-action" href={`${base}/meus-epis#itens-em-uso`}>Ver todos os equipamentos</Link>}
     </section>}
-    {!personal && <section className="panel quick-tasks" aria-label="Tarefas de trabalho">
-      <div>
-        <h2>{personal ? "Minha área" : "Tarefas de trabalho"}</h2>
-        <div className="operation-actions">
-          {taskLinks.map(([label, path], index) => <Link className={`button${index === 0 ? " primary" : ""}`} href={base + path} key={path}>{label}</Link>)}
-        </div>
-      </div>
-      {!personal && hasPersonalEquipment(scope) && <div className="quick-tasks-personal">
-        <h2>Minha área</h2>
-        <div className="operation-actions">
-          <Link className="button" href={`${base}/meus-epis`}>{personalEquipmentTitle}</Link>
-          <Link className="button" href={`${base}/minhas-solicitacoes?edit=novo`}>Solicitar item</Link>
-        </div>
-      </div>}
-    </section>}
-    {!personal && <><div className="section-row">
-      <div><h2>Alertas de validade</h2>
-        <p>Prazos vencidos e próximos {scope.company.alertDays.at(-1)} dias</p></div>
-      <Link className="text-action" href={`${base}/alertas`}>Ver alertas</Link>
-    </div>
-    <AlertCards rows={deadlines} root={`${base}/alertas`} selectedUnit="" /></>}
   </div>;
 }
 
@@ -283,6 +239,7 @@ type AlertCategory = keyof typeof alertCategories;
 type AlertRecord = {
   id: string;
   equipment: string;
+  certificate: string | null;
   unit: string;
   status: string;
   tone: string;
@@ -332,14 +289,17 @@ export async function Alerts({ scope, query }: { scope: AccessScope; query: Quer
     records[row.kind].push({
       ...row, id: `${row.kind}-${row.id}`, status: label, tone,
       detail: <><time dateTime={inputDay(row.due)}>{formatDay(row.due)}</time>
-        <small>{row.kind === "ca" ? `CA ${row.reference}` : `Validade do produto · ${row.reference ? `Contrato ${row.reference}` : "Contrato não informado"}`}</small></>,
-      action: { href: reportPath, label: "Ver vencimentos" },
+        <small>{row.kind === "ca" ? "Validade do CA" : `Validade do produto · ${row.reference ? `Contrato ${row.reference}` : "Contrato não informado"}`}</small></>,
+      // Sem atalho por linha: todas levariam ao mesmo relatório do botão "Relatório de vencimentos" no topo.
     });
   }
   const all = [...records.estoque, ...records.demanda, ...records.ca, ...records.lote];
   const visible = category === "todos" ? all : records[category];
   const counts = { todos: all, ...records };
-  const columns = ["Situação", "Equipamento", category === "estoque" ? "Unidade e contrato" : "Unidade", category === "estoque" ? "Saldo / mínimo" : "Saldo / prazo", "Ação"];
+  // A coluna "Ação" só aparece quando alguma linha tem para onde ir (validades usam o botão do topo).
+  const withAction = visible.some(({ action }) => action);
+  const columns = ["Situação", "Equipamento", "CA", category === "estoque" ? "Unidade e contrato" : "Unidade", category === "estoque" ? "Saldo / mínimo" : "Saldo / prazo",
+    ...(withAction ? ["Ação"] : [])];
   const stockTone = records.estoque.some(({ tone }) => tone === "danger") ? "danger" : "warning";
   const descriptions = {
     todos: "Registros identificados",
@@ -348,12 +308,9 @@ export async function Alerts({ scope, query }: { scope: AccessScope; query: Quer
     ca: "Na janela consultada",
     lote: "Na janela consultada",
   };
-  const reviewCount = error ? 0 : (await conferenceQueue(unitDeliveryWhere(scope, unit))).length;
   return <>
     <PageHeading title="Alertas" description="Estoque e validades"
       action={!error && <Link className="button" href={reportPath}>Relatório de vencimentos</Link>} />
-    {reviewCount > 0 && <p className="feedback info operation-feedback">{reviewCount} entrega(s) anterior(es) a conferir. <Link className="text-action"
-      href={`/${scope.companyId}/relatorios${params({ tipo: "pendencias", unidade: unit })}`}>Consultar pendências</Link></p>}
     <form action={root} className="filters">
       {category !== "todos" && <input type="hidden" name="tipo" value={category} />}
       <UnitSelect units={units} selected={unit} />
@@ -380,9 +337,10 @@ export async function Alerts({ scope, query }: { scope: AccessScope; query: Quer
               const cells = [
                 <span className={`badge deadline-${row.tone || "normal"}`}>{row.status}</span>,
                 <strong>{row.equipment}</strong>,
+                caText(row.certificate),
                 row.unit || "—",
                 row.detail,
-                row.action ? <Link href={row.action.href} className="text-action">{row.action.label}</Link> : "—",
+                ...(withAction ? [row.action ? <Link href={row.action.href} className="text-action">{row.action.label}</Link> : "—"] : []),
               ];
               return <tr role="row" key={row.id}>{cells.map((cell, index) => <td role="cell" key={columns[index]}>
                 <span className="records-mobile-label" aria-hidden="true">{columns[index]}</span><div>{cell}</div>
@@ -396,7 +354,7 @@ export async function Alerts({ scope, query }: { scope: AccessScope; query: Quer
 
     {canAdminister(scope) && <details className="panel editor deadline-settings">
       <summary>Configurar prazos de alerta</summary>
-      <ActionForm action={saveAlertDays.bind(null, scope.companyId)} continueLabel="Salvar e continuar">
+      <ActionForm action={saveAlertDays.bind(null, scope.companyId)}>
         <p>Escolha três prazos em dias, em ordem crescente, para os alertas de validade do CA e do produto.</p>
         <div className="form-grid">
           {([["short", "Prazo curto"], ["medium", "Prazo intermediário"], ["long", "Prazo mais longo"]] as const).map(([name, label], index) =>
@@ -486,7 +444,7 @@ export async function Reports({ scope, query }: { scope: AccessScope; query: Que
       <button className="button" type="submit">{individual ? "Gerar ficha" : "Aplicar filtros"}</button>
     </form>
     {error && <p className="feedback error" role="alert">{error}</p>}
-    {!individual && kind === "pendencias" && <p className="report-hint">Solicitações em aberto, recebimentos a confirmar e entregas anteriores a conferir.</p>}
+    {!individual && kind === "pendencias" && <p className="report-hint">Solicitações em aberto e recebimentos a confirmar.</p>}
     {!individual && kind === "vencimentos" && <p className="report-hint">Sem data final, o relatório usa a janela de alerta da empresa.</p>}
     {data && <section className="panel" aria-label={reportLabels[kind]}>
       <p className="report-count">{data.rows.length} {data.rows.length === 1 ? "registro" : "registros"}

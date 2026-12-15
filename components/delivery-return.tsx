@@ -7,7 +7,7 @@ import type { AccessScope } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { closedContractReturn, deliveryOriginLot, returnConditions } from "@/lib/delivery-returns";
 import { handlesStock, operationalDeliveryWhere } from "@/lib/equipment-access";
-import { formatDay, inputDay, remainingItemQuantity, todayInBrazil } from "@/lib/equipment";
+import { caText, formatDay, inputDay, remainingItemQuantity, todayInBrazil } from "@/lib/equipment";
 import { stockContractLabel } from "@/lib/organization";
 
 /** Caminho interno seguro para voltar à tela de origem da devolução. */
@@ -23,7 +23,7 @@ export async function DeliveryReturnDialog({ scope, deliveryId, back }: { scope:
   const row = await db.delivery.findFirst({
     where: { AND: [operationalDeliveryWhere(scope), { id: deliveryId }] },
     include: {
-      employee: { select: { name: true, registration: true } }, equipment: { select: { name: true } },
+      employee: { select: { name: true, registration: true } }, equipment: { select: { name: true, certificate: true } },
       stock: { select: { warehouse: { select: { name: true, contractNumber: true, active: true, unit: { select: { name: true } } } } } },
       historicalContract: { select: { name: true, contractNumber: true, active: true, unit: { select: { name: true } } } },
       retirement: { select: { deliveryId: true } },
@@ -44,6 +44,7 @@ export async function DeliveryReturnDialog({ scope, deliveryId, back }: { scope:
     contract={`${row.employee.name} · Matrícula ${row.employee.registration}`}>
     <dl className="return-summary">
       <div><dt>Item</dt><dd>{row.equipment.name}</dd></div>
+      <div><dt>CA</dt><dd>{caText(row.equipment.certificate)}</dd></div>
       <div><dt>Contrato de origem</dt><dd>{contract ? `${stockContractLabel(contract)} · ${contract.unit.name}` : row.contractNumber ?? "Não informado"}</dd></div>
       <div><dt>Entrega de origem</dt><dd>{formatDay(row.deliveredAt)} · {row.quantity} un. entregues</dd></div>
       <div><dt>Já devolvidas ou substituídas</dt><dd>{row.returnedQuantity + row.replacedWithoutReturn} un.</dd></div>

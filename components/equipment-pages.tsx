@@ -4,7 +4,7 @@ import { notFound } from "next/navigation";
 import type { ReactNode } from "react";
 import type { FormResult } from "@/lib/forms";
 import {
-  addStock, assignDeliveryContract, cancelRequestsInBatch, confirmReceipt, confirmReceipts, decideRequest, editDelivery, identifyItem, openRequest, registerDelivery, requestReplacement, retireDelivery,
+  addStock, assignDeliveryContract, cancelRequestsInBatch, confirmReceipt, confirmReceipts, decideRequest, editDelivery, identifyItem, openRequest, registerDelivery, requestReplacement, retireDelivery, retireOrReplace,
   closeUnconfirmedReceipt, removeExpectedItem, resetStockMinimum, saveEquipment, saveExpectedItem, saveRule, saveStockMinimum, saveWarehouse, transferEquipmentRequest, voidDelivery,
 } from "@/app/equipment-actions";
 import { ActionForm } from "@/components/action-form";
@@ -13,11 +13,13 @@ import { Brand } from "@/components/brand";
 import { ReceiptDialog } from "@/components/receipt-dialog";
 import { DeliveryFields } from "@/components/delivery-fields";
 import { DeliveryProofField } from "@/components/delivery-proof-field";
+import { ItemPhotoField } from "@/components/item-photo-field";
 import { EquipmentPicker } from "@/components/equipment-picker";
 import { ItemCategoryFields } from "@/components/item-category-fields";
 import { RequestEquipmentField } from "@/components/request-equipment-field";
 import { RowActions } from "@/components/row-actions";
 import { ReplacementDialog } from "@/components/replacement-dialog";
+import { Validity } from "@/components/validity";
 import { Icon } from "@/components/icon";
 import { StockOperation, StockPositionActions } from "@/components/stock-operations";
 import { DetailSheet } from "@/components/ui/detail-sheet";
@@ -26,8 +28,8 @@ import { canAdminister, type AccessScope } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { canCloseContract, canTransferStock } from "@/lib/contract-operations";
 import { contractStockWhere, employeeContractsWhere, employeesWhere, managedContracts, unitsWhere } from "@/lib/directory";
-import { canCheckEquipment, canCloseReceipt, canSetStockMinimum, deliveriesAwaitingReceipt, deliveryCorrectionFields, handlesStock, hasPersonalEquipment, operationalDeliveryWhere, ownEmployeeId, personalDeliveryWhere, requestWhere } from "@/lib/equipment-access";
-import { administrativelyClosedReceipt, brazilDay, conferenceEligible, formatDay, inputDay, itemsInUse, receiptClosureReasons, remainingItemQuantity, requestLabels, retirementLabels, todayInBrazil, tracksUsage } from "@/lib/equipment";
+import { canCloseReceipt, canSetStockMinimum, deliveriesAwaitingReceipt, deliveryCorrectionFields, handlesStock, hasPersonalEquipment, operationalDeliveryWhere, ownEmployeeId, personalDeliveryWhere, requestWhere } from "@/lib/equipment-access";
+import { administrativelyClosedReceipt, brazilDay, caText, formatDay, inputDay, itemsInUse, plusDays, receiptClosureReasons, remainingItemQuantity, requestLabels, retirementLabels, todayInBrazil, itemPhotoUrl } from "@/lib/equipment";
 import { contractNumberLabel, deliveryHistoryTitle, inventoryTitle, isCompany, itemCatalogTitle, operationRequestTab, personalEquipmentTitle, personalRequestsTitle, stockContractLabel } from "@/lib/organization";
 import { activeReceiptTerm, historicalReceiptLabel, receiptConsent, receiptHash, receiptPreview, receiptSignaturePath, receiptTitle } from "@/lib/receipt-signature";
 import { openRequestStatuses, reportFilters, type Query } from "@/lib/reporting";
@@ -130,11 +132,13 @@ export async function Catalog({ scope, edit }: { scope: AccessScope; edit: strin
   const admin = canAdminister(scope);
   const editing = Boolean(edit && edit !== "novo");
   if (editing && !admin) notFound();
+  const photo = { select: { sha256: true } } as const;
   const item = editing ? await db.equipment.findUnique({
-    where: { companyId_id: { companyId, id: edit } },
+    where: { companyId_id: { companyId, id: edit } }, include: { photo },
   }) : null;
   if (editing && !item) notFound();
-  const items = edit ? [] : await db.equipment.findMany({ where: { companyId }, orderBy: { name: "asc" } });
+  const items = edit ? [] : await db.equipment.findMany({ where: { companyId }, orderBy: { name: "asc" }, include: { photo } });
+  const photoUrl = (row: { id: string; photo: { sha256: string } | null }) => itemPhotoUrl(companyId, row);
   return <>
     <Heading title={itemCatalogTitle} description="EPIs e uniformes" action={edit ? <Link className="button" href={root}>Voltar à lista de itens</Link> :
       <Link className="button primary" href={`${root}?edit=novo`}>Novo item</Link>} />
@@ -145,11 +149,13 @@ export async function Catalog({ scope, edit }: { scope: AccessScope; edit: strin
             certificate={item?.certificate ?? undefined}
             expires={item?.caExpiresAt ? inputDay(item.caExpiresAt) : undefined} />
         </div>
+        <ItemPhotoField current={item ? photoUrl(item) : undefined} itemName={item?.name} />
         <label className="field">Observações<textarea name="notes" rows={2} maxLength={500} defaultValue={item?.notes} /></label>
         <label className="check"><input type="checkbox" name="active" defaultChecked={item?.active ?? true} /> Item ativo</label>
       </ActionForm>
-    </Editor> : <Records cardsOnMobile columns={["Item", "Tipo", "Fabricante e modelo", "CA", "Validade do CA", "Situação", ...(admin ? ["Ação"] : [])]}
-      rows={items.map((row) => [row.id, row.name, row.category === "UNIFORM" ? "Uniforme" : "EPI", row.makerModel, row.certificate ?? "—",
+    </Editor> : <Records cardsOnMobile columns={["Foto", "Item", "Tipo", "Fabricante e modelo", "CA", "Validade do CA", "Situação", ...(admin ? ["Ação"] : [])]}
+      rows={items.map((row) => [row.id, photoUrl(row) ? <img className="item-thumb" src={photoUrl(row)} alt={`Foto de ${row.name}`} loading="lazy" /> : "—",
+        row.name, row.category === "UNIFORM" ? "Uniforme" : "EPI", row.makerModel, row.certificate ?? "—",
         row.caExpiresAt ? formatDay(row.caExpiresAt) : "—", row.active ? "Ativo" : "Inativo",
         ...(admin ? [<Link className="text-action" href={`${root}?edit=${row.id}`}>Editar</Link>] : [])])} />}
   </>;
@@ -180,7 +186,7 @@ export async function Inventory({ scope, operation, warehouseId = "", lotId = ""
       where: { companyId, ...contractStockWhere(scope), ...(operation && { active: true }),
         unit: { ...unitsWhere(scope), ...(operation && { active: true }) } }, include: { unit: true }, orderBy: { name: "asc" },
     }) : [],
-    operation === "entrada" ? db.equipment.findMany({ where: { companyId, active: true }, select: { id: true, name: true }, orderBy: { name: "asc" } }) : [],
+    operation === "entrada" ? db.equipment.findMany({ where: { companyId, active: true }, select: { id: true, name: true, certificate: true }, orderBy: { name: "asc" } }) : [],
     editingContract && !warehouseId ? db.unit.findMany({ where: { ...unitsWhere(scope), active: true }, orderBy: { name: "asc" } }) : [],
     !operation && !contractsOnly ? stockAlerts(scope) : [],
   ]);
@@ -215,6 +221,17 @@ export async function Inventory({ scope, operation, warehouseId = "", lotId = ""
         (availability === "indisponivel" && row.unavailable > 0) || (availability === "baixo" && low !== undefined && low > 0));
   });
   const unitOptions = [...new Map(warehouses.map(({ unit }) => [unit.id, unit.name]))].map(([id, name]) => ({ id, name }));
+  // Validade no saldo: a do CA (do item) e a do produto (do lote). Com lotes de datas diferentes, vale a mais próxima entre os que têm saldo.
+  const deadline = plusDays(today, scope.company.alertDays.at(-1) ?? 30);
+  const stockValidity = (caExpiresAt: Date | null, positions: (typeof stocks)[number][]) => {
+    const dates = [...new Set(positions.flatMap(({ quantity, lot }) => quantity > 0 && lot.expiresAt ? [lot.expiresAt.getTime()] : []))].sort((a, b) => a - b);
+    if (!caExpiresAt && !dates.length) return "—";
+    return <div className="stock-validity">
+      {caExpiresAt && <Validity label="CA" value={caExpiresAt} today={today} deadline={deadline} />}
+      {dates.length > 0 && <Validity label="Produto" value={new Date(dates[0])} today={today} deadline={deadline} />}
+      {dates.length > 1 && <small className="stock-validity-more">Mais {dates.length - 1} {dates.length === 2 ? "data" : "datas"} nas posições</small>}
+    </div>;
+  };
   const statusHref = (value: string) => `${root}?saldo=${value}#saldo`;
   const people = contractsOnly ? await db.employee.findMany({
     where: { AND: [employeesWhere(scope), { active: true, OR: [
@@ -287,9 +304,10 @@ export async function Inventory({ scope, operation, warehouseId = "", lotId = ""
         <button className="button" type="submit">Filtrar</button>
         {[needle, unit, contractFilter, type, status, availability].some(Boolean) && <Link className="button" href={root}>Limpar filtros</Link>}
       </form>
-      <Records cardsOnMobile columns={["Item", contractNumberLabel, "Unidade", "Disponível", "Indisponível", "Ações"]}
+      <Records cardsOnMobile columns={["Item", "CA", "Validade", contractNumberLabel, "Unidade", "Disponível", "Indisponível", "Ações"]}
         rows={rows.map(([key, { warehouse, item, available, unavailable, positions }]) =>
-          [key, <>{item.name}<small className="stock-item-meta">{item.category === "EPI" ? "EPI" : "Uniforme"}{item.certificate && ` · CA ${item.certificate}`}{!item.active && " · Inativo"}</small></>, stockContractLabel(warehouse), warehouse.unit.name,
+          [key, <>{item.name}<small className="stock-item-meta">{item.category === "EPI" ? "EPI" : "Uniforme"}{!item.active && " · Inativo"}</small></>, caText(item.certificate),
+            stockValidity(item.caExpiresAt, positions), stockContractLabel(warehouse), warehouse.unit.name,
             <>{available || <span className="badge deadline-danger">0 · Sem saldo</span>}
               {available > 0 && critical.has(contractBalanceKey(warehouse.id, item.id)) && <><br />
                 <span className="badge deadline-warning">Estoque baixo · mín. {critical.get(contractBalanceKey(warehouse.id, item.id))!.minimum}</span></>}</>, unavailable,
@@ -342,7 +360,7 @@ async function StockMinimums({ scope }: { scope: AccessScope }) {
     <Heading title="Estoque mínimo" description={`O alerta de estoque baixo aparece quando o saldo fica abaixo do mínimo; saldo zero sempre gera alerta. Sem configuração, vale o padrão de ${defaultStockMinimum} unidades. Zero desativa só o alerta de estoque baixo.`}
       action={<Link className="button" href={`/${companyId}/estoque`}>Voltar ao estoque</Link>} />
     <Editor title="Definir mínimo">
-      <ActionForm action={saveStockMinimum.bind(null, companyId)} continueLabel="Salvar e continuar">
+      <ActionForm action={saveStockMinimum.bind(null, companyId)}>
         <div className="form-grid">
           <Choose label="Unidade" name="unit" values={units} />
           <Choose label="Item" name="equipment" values={items} />
@@ -354,8 +372,8 @@ async function StockMinimums({ scope }: { scope: AccessScope }) {
       </ActionForm>
     </Editor>
     <h2 className="section-title" id="minimos-cadastrados">Mínimos por item e unidade</h2>
-    <Records cardsOnMobile columns={["Item", "Unidade", "Quantidade mínima", "Ação"]}
-      rows={settings.map((row) => [JSON.stringify([row.unitId, row.equipmentId]), row.equipment.name, row.unit.name, row.quantity,
+    <Records cardsOnMobile columns={["Item", "CA", "Unidade", "Quantidade mínima", "Ação"]}
+      rows={settings.map((row) => [JSON.stringify([row.unitId, row.equipmentId]), row.equipment.name, caText(row.equipment.certificate), row.unit.name, row.quantity,
         <ActionForm action={resetStockMinimum.bind(null, companyId, row.unitId, row.equipmentId)} label="Usar padrão" />])} />
   </>;
 }
@@ -373,7 +391,7 @@ export async function ExpectedItems({ scope }: { scope: AccessScope }) {
   return <>
     <Heading title="Itens esperados" description="Defina o que cada unidade ou função deve receber. A lista aparece no acompanhamento da equipe." />
     <Editor title="Definir item esperado">
-      <ActionForm action={saveExpectedItem.bind(null, companyId)} continueLabel="Salvar e continuar" reset>
+      <ActionForm action={saveExpectedItem.bind(null, companyId)} reset>
         <p>Selecione uma unidade, informe uma função ou combine os dois campos para limitar a lista.</p>
         <div className="form-grid">
           <Choose label="Unidade" name="unit" values={units} optional empty="Todas as unidades" />
@@ -386,8 +404,8 @@ export async function ExpectedItems({ scope }: { scope: AccessScope }) {
       </ActionForm>
     </Editor>
     <h2 className="section-title" id="itens-configurados">Itens configurados</h2>
-    <Records cardsOnMobile columns={["Item", "Unidade", "Função", "Quantidade", "Ação"]}
-      rows={rules.map((row) => [row.id, row.equipment.name, row.unit?.name ?? "Todas", row.jobTitle || "Todas", row.quantity,
+    <Records cardsOnMobile columns={["Item", "CA", "Unidade", "Função", "Quantidade", "Ação"]}
+      rows={rules.map((row) => [row.id, row.equipment.name, caText(row.equipment.certificate), row.unit?.name ?? "Todas", row.jobTitle || "Todas", row.quantity,
         <ActionForm action={removeExpectedItem.bind(null, companyId, row.id)} label="Remover da lista" />])} />
   </>;
 }
@@ -405,14 +423,15 @@ export async function Rules({ scope }: { scope: AccessScope }) {
       "A regra de um item tem prioridade sobre a regra geral da unidade." :
       "Aprovação desativada. Os pedidos seguem para atendimento. Você pode guardar regras para uso futuro."} />
     <Editor title="Definir regra">
-      <ActionForm action={saveRule.bind(null, companyId)} continueLabel="Salvar e continuar" reset>
+      <ActionForm action={saveRule.bind(null, companyId)} reset>
         <Choose label="Unidade" name="unit" values={units} />
         <Choose label="Item" name="equipment" values={equipment} optional empty="Regra geral da unidade" />
         <label className="field">Aprovação<select name="required" defaultValue="yes"><option value="yes">Exigir</option><option value="no">Dispensar</option></select></label>
       </ActionForm>
     </Editor>
     <h2 className="section-title" id="regras-cadastradas">Regras cadastradas</h2>
-    <Records columns={["Unidade", "Item", "Aprovação"]} rows={rules.map((row) => [row.id, row.unit.name, row.equipment?.name ?? "Regra geral", row.required ? "Exigida" : "Dispensada"])} />
+    <Records columns={["Unidade", "Item", "CA", "Aprovação"]} rows={rules.map((row) => [row.id, row.unit.name, row.equipment?.name ?? "Regra geral",
+      caText(row.equipment?.certificate), row.required ? "Exigida" : "Dispensada"])} />
   </>;
 }
 
@@ -435,9 +454,9 @@ function RequestProgress({ status, available, delivered, receipt }: {
   </ol>;
 }
 
-export async function Requests({ scope, edit, status, sent, queue = "", personal = false, contract = "", unit = "", treatment = "", cancelled = 0 }: {
+export async function Requests({ scope, edit, status, sent, queue = "", personal = false, contract = "", unit = "", treatment = "", cancelled = 0, item = "" }: {
   scope: AccessScope; edit: string; status: string; sent: boolean; queue?: string; personal?: boolean; contract?: string; unit?: string;
-  treatment?: string; cancelled?: number;
+  treatment?: string; cancelled?: number; item?: string;
 }) {
   const { companyId } = scope;
   const own = personal || scope.role === "EMPLOYEE";
@@ -460,7 +479,7 @@ export async function Requests({ scope, edit, status, sent, queue = "", personal
       <Editor title="Dados da solicitação">{contracts.length ? <ActionForm action={openRequest.bind(null, companyId, randomUUID())} label="Enviar solicitação">
         <Choose label="Contrato" name="contract" selected={contracts.length === 1 ? contracts[0].id : ""}
           values={contracts.map((contract) => ({ id: contract.id, name: `${stockContractLabel(contract)} · ${contract.unit.name}` }))} />
-        <RequestEquipmentField options={equipment} />
+        <RequestEquipmentField options={equipment} selected={item} />
         {quantityField}
         <label className="field">Motivo<textarea name="reason" required maxLength={500} rows={3} /></label>
       </ActionForm> : <p className="empty">Peça à administração para vincular um contrato ativo ao seu cadastro.</p>}</Editor>
@@ -479,7 +498,7 @@ export async function Requests({ scope, edit, status, sent, queue = "", personal
       ...(!own && contract && { AND: [{ OR: [{ contractId: contract }, { contractId: null, unit: { warehouses: { some: { id: contract } } } }] }] }),
       ...(!own && unit && { unitId: unit }),
       ...(group && { AND: [treatmentWhere(group)] }) },
-    include: { equipment: true, employee: { include: { contractLinks: { select: { warehouseId: true } } } }, unit: true, contract: true, photo: { select: { requestId: true } },
+    include: { equipment: { include: { photo: { select: { sha256: true } } } }, employee: { include: { contractLinks: { select: { warehouseId: true } } } }, unit: true, contract: true, photo: { select: { requestId: true } },
       itemReturn: { select: { returnedAt: true, quantity: true, condition: true } },
       delivery: { select: { id: true, deliveredAt: true, quantity: true, returnedQuantity: true, replacedWithoutReturn: true,
         receipt: { select: { historical: true } }, retirement: { select: { deliveryId: true } } } } },
@@ -565,9 +584,10 @@ export async function Requests({ scope, edit, status, sent, queue = "", personal
       return (
       <article className="panel request-card" key={row.id}>
         <div className="request-card-main">
-          <Icon name="receipt_long" />
+          {/* Foto do item do Cadastro de itens; sem foto (ou item ainda não identificado), fica o ícone. */}
+          {row.equipment?.photo ? <img className="request-item-photo" src={itemPhotoUrl(companyId, row.equipment)} alt="" loading="lazy" /> : <Icon name="receipt_long" />}
           <div><h2>{row.equipment?.name ?? row.requestedItem}</h2>
-            <p>{!own && `${row.employee.name} · ${row.unit.name} · `}Qtd. {row.quantity} · {formatDay(brazilDay(row.openedAt))}</p>
+            <p>{row.equipment && `CA ${caText(row.equipment.certificate)} · `}{!own && `${row.employee.name} · ${row.unit.name} · `}Qtd. {row.quantity} · {formatDay(brazilDay(row.openedAt))}</p>
             <p>{row.contract ? stockContractLabel(row.contract) : "Contrato não informado"}</p>
           </div>
           <span className={`badge ${row.status === "COMPLETED" || (!own && category === "prontos") ? "active" :
@@ -688,9 +708,9 @@ async function DeliveryCorrection({ scope, id, remove }: { scope: AccessScope; i
   </>;
 }
 
-export async function Deliveries({ scope, create, requestId, registered, paper = false, employeeId = "", personal = false, retired = false,
+export async function Deliveries({ scope, create, requestId, registered, paper = false, employeeId = "", personal = false, retired = false, refused = false,
   correction = "", remove = "", query = {} }: {
-  scope: AccessScope; create: boolean; requestId: string; registered: string; paper?: boolean; employeeId?: string; personal?: boolean; retired?: boolean;
+  scope: AccessScope; create: boolean; requestId: string; registered: string; paper?: boolean; employeeId?: string; personal?: boolean; retired?: boolean; refused?: boolean;
   correction?: string; remove?: string; query?: Query;
 }) {
   const { companyId } = scope;
@@ -740,10 +760,10 @@ export async function Deliveries({ scope, create, requestId, registered, paper =
           warehouse: { ...contractStockWhere(scope), ...(request?.contractId && { AND: [{ id: request.contractId }] }), active: true,
             unit: { ...unitsWhere(scope), active: true, ...(request && { id: request.unitId }) } },
           lot: { ...availableLotWhere(today), ...(request?.equipmentId && { equipmentId: request.equipmentId }) } },
-        select: { warehouseId: true, quantity: true, lot: { select: { equipment: { select: { id: true, name: true } } } } },
+        select: { warehouseId: true, quantity: true, lot: { select: { equipment: { select: { id: true, name: true, certificate: true } } } } },
         orderBy: { lot: { equipment: { name: "asc" } } },
       }),
-      paper ? db.equipment.findMany({ where: { companyId, active: true }, select: { id: true, name: true }, orderBy: { name: "asc" } }) : [],
+      paper ? db.equipment.findMany({ where: { companyId, active: true }, select: { id: true, name: true, certificate: true }, orderBy: { name: "asc" } }) : [],
     ]);
     if (!request && employeeId && !people.some(({ id }) => id === employeeId)) notFound();
     const totals = new Map<string, { warehouseId: string; item: typeof items[number]; quantity: number }>();
@@ -805,7 +825,7 @@ export async function Deliveries({ scope, create, requestId, registered, paper =
               {contract.contractNumber} · {contract.unit.name}{contract.active ? "" : " (encerrado)"}</option>)}
           </select></label>
           <label className="field">Motivo<textarea name="note" rows={2} maxLength={500} required /></label>
-          <p><small>Só o contrato é preenchido. Colaborador, item, quantidade, data, recebimento e conferência não mudam.</small></p>
+          <p><small>Só o contrato é preenchido. Colaborador, item, quantidade, data e recebimento não mudam.</small></p>
         </ActionForm> : query.informado === "1" ? <p className="feedback success" role="status">Contrato informado.</p> :
           <p className="empty">Esta entrega já tem contrato.</p>}
       </Editor>
@@ -839,24 +859,21 @@ export async function Deliveries({ scope, create, requestId, registered, paper =
   const personalContracts = own ? await db.warehouse.findMany({ where: { companyId, ...employeeContractsWhere(scope.employee!),
     active: true, unit: { active: true } }, include: { unit: { select: { name: true } } }, orderBy: { name: "asc" } }) : [];
   const confirmedRows = personalRows.filter((row) => row.receipt || !row.warehouseId);
-  const eligibleUsage = itemsInUse(confirmedRows);
-  const current = eligibleUsage.filter(tracksUsage);
-  const usageByItem = Map.groupBy(current, (row) => row.equipmentId);
-  const legacyUsage = eligibleUsage.filter((row) => !tracksUsage(row));
+  // Em uso: entregas recebidas, inclusive as anteriores registradas por ficha.
+  const current = itemsInUse(confirmedRows);
   const pending = itemsInUse(personalRows.filter((row) => row.warehouseId && !row.receipt && !row.receiptClosureReason));
   const pendingIds = new Set(pending.map((row) => row.id));
   const outOfUse = personalRows.filter((row) => row.retirement);
   const today = todayInBrazil();
   const replacementContracts = personalContracts.map((contract) => ({ id: contract.id, name: `${stockContractLabel(contract)} · ${contract.unit.name}` }));
+  const replacementContract = (row: (typeof rows)[number]) =>
+    replacementContracts.find(({ id }) => id === (row.warehouseId ?? row.historicalContractId))?.id ?? "";
   const replacement = (row: (typeof rows)[number]) => row.replacementRequests.length ?
     <Link className="text-action" href={`/${companyId}/minhas-solicitacoes`}>Troca solicitada</Link> : !remainingItemQuantity(row) ? null :
     !replacementContracts.length ? null : <ReplacementDialog action={requestReplacement.bind(null, companyId, row.id, randomUUID())}
-      item={row.equipment.name} quantity={remainingItemQuantity(row)} contracts={replacementContracts}
-      selected={replacementContracts.find(({ id }) => id === (row.warehouseId ?? row.historicalContractId))?.id ?? ""} />;
+      item={row.equipment.name} quantity={remainingItemQuantity(row)} contracts={replacementContracts} selected={replacementContract(row)} />;
   const term = own ? await activeReceiptTerm(db, companyId) : null;
   const personalSummary = own ? await personalEquipmentSummary(scope) : null;
-  const unregisteredItems = own ? await db.unregisteredEquipment.findMany({ where: { companyId, employeeId: ownEmployeeId(scope) },
-    select: { equipmentId: true, quantity: true, equipment: { select: { name: true } } }, orderBy: { equipment: { name: "asc" } } }) : [];
   const receiptCell = (row: (typeof rows)[number], canConfirm: boolean) => {
     if (row.receiptClosureReason) return <span className="badge">{administrativelyClosedReceipt}</span>;
     if (row.receipt) return <div className="receipt-status">
@@ -887,47 +904,39 @@ export async function Deliveries({ scope, create, requestId, registered, paper =
     return <Link className="text-action" aria-label={`Registrar devolução de ${row.equipment.name} para ${row.employee.name}`}
       href={`${root}?devolver=${encodeURIComponent(row.id)}&voltar=${encodeURIComponent(`${root}?q=${row.employee.registration}`)}`}>Registrar devolução</Link>;
   };
-  const conferenceCell = (row: (typeof rows)[number]) => {
-    const eligible = conferenceEligible(row);
-    if (row.trackedUsage || row.retirement || row.receiptClosureReason || !eligible || (row.warehouseId && !row.receipt)) return null;
-    return <div className="delivery-conference">
-      <p>{row.conferenceRevision ? `${remainingItemQuantity(row)} em uso · ${row.conferenceMissing} não localizada(s)` : `${eligible} a conferir`}</p>
-      {row.conferenceAt && <p><small>Conferido em {dateTimeInBrazil.format(row.conferenceAt)}</small></p>}
-      {!own && canCheckEquipment(scope) && row.employee.active && <Link className="text-action"
-        href={`/${companyId}/colaboradores?conferir=${encodeURIComponent(row.employee.id)}`}>{row.conferenceRevision ? "Corrigir conferência" : "Conferir"}</Link>}
-    </div>;
-  };
   const itemCard = (row: (typeof rows)[number], allowActions: boolean) =>
     <article className={`panel personal-equipment-card${pendingIds.has(row.id) ? " awaiting-receipt" : ""}`} key={row.id} id={`entrega-${row.id}`}>
       <h3>{row.equipment.name}</h3>
       <dl>
         <div><dt>Quantidade</dt><dd>{remainingItemQuantity(row)}</dd></div>
+        <div><dt>CA</dt><dd>{caText(row.equipment.certificate)}</dd></div>
         <div><dt>Contrato</dt><dd>{row.contractNumber ?? (row.stock ? stockContractLabel(row.stock.warehouse) : "Não informado")}</dd></div>
         <div><dt>Data da entrega</dt><dd>{formatDay(row.deliveredAt)}</dd></div>
-        {row.conferenceAt && !row.trackedUsage && <div><dt>Conferência</dt><dd>
-          Conferido em {formatDay(brazilDay(row.conferenceAt))}{row.conferenceMissing > 0 && ` · ${row.conferenceMissing} un. não localizada(s)`}
-        </dd></div>}
         {row.stock?.lot.expiresAt && <div><dt>Validade do produto</dt><dd>
           {formatDay(row.stock.lot.expiresAt)} {row.stock.lot.expiresAt < today && <span className="badge deadline-danger">Vencido</span>}
         </dd></div>}
       </dl>
-      {receiptCell(row, true)}
-      {allowActions && <div className="personal-item-actions">
-        {!pendingIds.has(row.id) && replacement(row)}
+      {allowActions && pendingIds.has(row.id) ? <div className="personal-item-decision">
+        {receiptCell(row, true)}
+        {/* Não confirmar: registra o motivo e tira o item da confirmação (vai para "Retirados de uso", onde a troca continua disponível). */}
         <details className="record-details personal-item-action">
-          <summary>{pendingIds.has(row.id) ? "Problemas com este item" : "Mais opções"}</summary>
-          <div className="item-action-options">
-            <details className="record-details personal-item-action">
-              <summary>Retirar de uso</summary>
-              <ActionForm action={retireDelivery.bind(null, companyId, row.id)} label="Confirmar retirada">
-                <Choose label="Motivo da retirada" name="retirementReason" values={Object.entries(retirementLabels).map(([id, name]) => ({ id, name }))} />
-                <label className="field">Justificativa da retirada<textarea name="note" rows={2} maxLength={500} required /></label>
-              </ActionForm>
-            </details>
-            {pendingIds.has(row.id) && replacement(row)}
-          </div>
+          <summary className="button">Não confirmar</summary>
+          <ActionForm action={retireDelivery.bind(null, companyId, row.id)} label="Não confirmar o recebimento" destructive>
+            <input type="hidden" name="naoConfirmado" value="1" />
+            <Choose label="Motivo" name="retirementReason" values={Object.entries(retirementLabels).map(([id, name]) => ({ id, name }))} />
+            <label className="field">O que aconteceu?<textarea name="note" rows={2} maxLength={500} required /></label>
+          </ActionForm>
         </details>
-      </div>}
+      </div> : <>
+        {receiptCell(row, true)}
+        {/* Uma ação só: "Retirar de uso", com "Precisa de troca" entre os motivos (sem troca já aberta e com contrato ativo). */}
+        {allowActions && <div className="personal-item-actions">
+          {row.replacementRequests.length > 0 && <Link className="text-action" href={`/${companyId}/minhas-solicitacoes`}>Troca solicitada</Link>}
+          <ReplacementDialog action={retireOrReplace.bind(null, companyId, row.id, randomUUID())} item={row.equipment.name}
+            quantity={remainingItemQuantity(row)} contracts={row.replacementRequests.length ? [] : replacementContracts}
+            selected={replacementContract(row)} reasons={Object.entries(retirementLabels).map(([id, name]) => ({ id, name }))} />
+        </div>}
+      </>}
     </article>;
   return <>
     <Heading title={own ? personalEquipmentTitle : deliveryHistoryTitle} description={own ? "Entregas de EPIs e uniformes" : "Entregas registradas e confirmação de recebimento"}
@@ -967,6 +976,7 @@ export async function Deliveries({ scope, create, requestId, registered, paper =
         <a className="button" href="#historico-pessoal">Histórico</a>
       </nav>
       {retired && <p className="feedback success operation-feedback" role="status">Item retirado de uso. A entrega ficou registrada no histórico.</p>}
+      {refused && <p className="feedback success operation-feedback" role="status">Recebimento não confirmado. O motivo ficou registrado no histórico.</p>}
       {pending.length > 0 && <section aria-labelledby="itens-a-confirmar">
         <h2 className="section-title" id="itens-a-confirmar">Aguardando confirmação</h2>
         {pending.length > 1 && (() => {
@@ -980,55 +990,38 @@ export async function Deliveries({ scope, create, requestId, registered, paper =
       </section>}
       <section aria-labelledby="itens-em-uso">
         <h2 className="section-title" id="itens-em-uso">Itens em uso</h2>
-        {current.length > 0 && <div className="operation-feedback">
-          <p>{current.reduce((sum, row) => sum + remainingItemQuantity(row), 0)} unidades registradas em uso.</p>
-          {current.length > usageByItem.size && <ul className="usage-totals">
-            {[...usageByItem].map(([id, entries]) => <li key={id}>
-              {entries[0].equipment.name} · {entries.reduce((sum, row) => sum + remainingItemQuantity(row), 0)} un.
-            </li>)}
-          </ul>}
-        </div>}
         {current.length ? <div className="personal-equipment">{current.map((row) => itemCard(row, true))}</div> :
           <div className="panel"><p className="empty">Você não tem itens em uso.</p></div>}
       </section>
       <section aria-labelledby="itens-esperados">
         <h2 className="section-title" id="itens-esperados">Itens esperados</h2>
-        {personalSummary?.missing.length || personalSummary?.awaitingReview.length ? <ul className="panel personal-expected">
-          {personalSummary.missing.map((rule) => <li key={rule.equipmentId}><strong>{rule.equipment.name}</strong>
+        {personalSummary?.missing.length ? <ul className="panel personal-expected">
+          {personalSummary.missing.map((rule) => <li key={rule.equipmentId}>
+            <span><strong>{rule.equipment.name}</strong> <small>· CA {caText(rule.equipment.certificate)}</small></span>
             <span className="badge deadline-warning">Faltam {rule.missing} un.</span></li>)}
-          {personalSummary.awaitingReview.map((rule) => <li key={`conferir-${rule.equipmentId}`}><strong>{rule.equipment.name}</strong>
-            <span className="badge">{rule.toReview} un. aguardando conferência</span></li>)}
         </ul> : <p className="panel empty">{!personalSummary?.configured ? "Itens esperados ainda não configurados." :
           !personalSummary.applicable ? "Nenhum item esperado para sua função pelas regras cadastradas." : "Nenhum item esperado em falta no registro atual."}</p>}
       </section>
-      {legacyUsage.length > 0 && <section aria-labelledby="itens-a-conferir">
-        <h2 className="section-title" id="itens-a-conferir">Registros anteriores a conferir</h2>
-        <p className="operation-feedback">Estes itens vêm de registros anteriores e aguardam a conferência da equipe responsável.</p>
-        <div className="personal-equipment">{legacyUsage.map((row) => itemCard(row, true))}</div>
-      </section>}
-      {unregisteredItems.length > 0 && <section aria-labelledby="itens-sem-registro">
-        <h2 className="section-title" id="itens-sem-registro">Itens identificados sem registro</h2>
-        <ul className="panel personal-expected">{unregisteredItems.map((row) => <li key={row.equipmentId}><strong>{row.equipment.name}</strong>
-          <span className="badge">{row.quantity} un. sem entrega registrada</span></li>)}</ul>
-      </section>}
       {outOfUse.length > 0 && <>
         <h2 className="section-title">Retirados de uso</h2>
         <div className="personal-equipment">
           {outOfUse.map((row) => <article className="panel personal-equipment-card personal-retired-card" key={row.id}>
             <h3>{row.equipment.name}</h3>
-            <p>{retirementLabels[row.retirement!.reason]} · {dateTimeInBrazil.format(row.retirement!.retiredAt)}</p>
+            <p>CA {caText(row.equipment.certificate)} · {retirementLabels[row.retirement!.reason]} · {dateTimeInBrazil.format(row.retirement!.retiredAt)}</p>
             {replacement(row)}
           </article>)}
         </div>
       </>}
       <h2 className="section-title" id="historico-pessoal">{deliveryHistoryTitle}</h2>
     </>}
-    <Records cardsOnMobile columns={["Item", ...(own ? [] : ["Colaborador"]), contractNumberLabel, "Quantidade", "Data da entrega", "Registrado em", "Responsável", "Recebimento", "Situação do item", "Anexo", ...(admin ? ["Ações"] : [])]}
-      rows={rows.map((row) => [row.id, row.equipment.name, ...(own ? [] : [row.employee.name]), row.contractNumber ?? (row.stock ? stockContractLabel(row.stock.warehouse) : "—"), row.quantity,
+    <Records cardsOnMobile columns={["Item", "CA", ...(own ? [] : ["Colaborador"]), contractNumberLabel, "Quantidade", "Data da entrega",
+      // O colaborador vê só o que é dele; quem registrou, quando lançou e o anexo ficam para a gestão.
+      ...(own ? [] : ["Registrado em", "Responsável"]), "Recebimento", ...(own ? [] : ["Anexo"]), ...(operator ? ["Ações"] : [])]}
+      rows={rows.map((row) => [row.id, row.equipment.name, caText(row.equipment.certificate), ...(own ? [] : [row.employee.name]), row.contractNumber ?? (row.stock ? stockContractLabel(row.stock.warehouse) : "—"), row.quantity,
         <time className="delivery-day" dateTime={inputDay(row.deliveredAt)}>{formatDay(row.deliveredAt)}</time>,
-        <time className="delivery-day" dateTime={row.createdAt.toISOString()}>{dateTimeInBrazil.format(row.createdAt)}</time>,
-        <>{row.actor.scopes[0]?.name ?? "—"}{row.actor.scopes[0]?.employeeId === row.employee.id &&
-          <><br /><small className="self-registered">Registrada pelo próprio destinatário</small></>}</>,
+        ...(own ? [] : [<time className="delivery-day" dateTime={row.createdAt.toISOString()}>{dateTimeInBrazil.format(row.createdAt)}</time>,
+          <>{row.actor.scopes[0]?.name ?? "—"}{row.actor.scopes[0]?.employeeId === row.employee.id &&
+            <><br /><small className="self-registered">Registrada pelo próprio destinatário</small></>}</>]),
         <>{receiptCell(row, own && !pendingIds.has(row.id))}
           {!own && canCloseReceipt(scope) && !row.employee.active && !row.receipt && !row.receiptClosureReason && row.warehouseId && !row.retirement && remainingItemQuantity(row) > 0 &&
             <details className="record-details"><summary>Encerrar recebimento</summary>
@@ -1036,24 +1029,15 @@ export async function Deliveries({ scope, create, requestId, registered, paper =
                 <Choose label="Motivo" name="reason" values={Object.entries(receiptClosureReasons).map(([id, name]) => ({ id, name }))} />
               </ActionForm>
             </details>}</>,
-        <>{conferenceCell(row)}{row.retirement || row.returns.length || row.replacedWithoutReturn || row.independentReturns.length ? <div>
-          {row.replacedWithoutReturn > 0 && <p>{row.replacedWithoutReturn} un. substituídas sem devolução</p>}
-          {row.returns.map((entry) => <p key={entry.requestId}>{entry.quantity} un. {entry.condition === "apto" ? "devolvidas ao estoque na troca" : "para descarte"} em
-            {" "}<time dateTime={inputDay(entry.returnedAt)}>{formatDay(entry.returnedAt)}</time></p>)}
-          {row.independentReturns.map((entry) => <p key={entry.id}>{entry.quantity} un. devolvidas em{" "}
-            <time dateTime={inputDay(entry.returnedAt)}>{formatDay(entry.returnedAt)}</time> · {entry.condition === "apto" ? "retorno ao estoque" : "indisponível para reutilização"}</p>)}
-          {row.retirement && <details className="record-details"><summary>Retirado de uso</summary>
-            <p>{retirementLabels[row.retirement.reason]} · {dateTimeInBrazil.format(row.retirement.retiredAt)}</p><p>{row.retirement.note}</p>
-          </details>}
-        </div> : row.trackedUsage && !returnAction(row) ? "—" : null}
-          {returnAction(row) && <div className="item-situation-action">{returnAction(row)}</div>}</>,
-        row.proof ? <a className="text-action" href={`/comprovantes/${companyId}/${row.id}`}>Baixar</a> : "—",
-        ...(admin ? [row.conferenceRevision || row.receiptClosureReason ? <>Registro preservado
+        ...(own ? [] : [row.proof ? <a className="text-action" href={`/comprovantes/${companyId}/${row.id}`}>Baixar</a> : "—"]),
+        // Ações de quem cuida do estoque: devolução (a antiga coluna "Situação do item" saiu) e, para o administrador, editar/apagar.
+        ...(operator ? [<>{admin && (row.conferenceRevision || row.receiptClosureReason ? <>Registro preservado
           {!row.warehouseId && !row.historicalContractId && !row.contractNumber && <><br />
             <Link className="text-action" href={`${root}?informar=${encodeURIComponent(row.id)}`}>Informar contrato</Link></>}</> : row.receipt?.verificationCode ? "Assinado" : <RowActions id={`delivery-actions-${row.id}`}
           label={`Ações de ${row.equipment.name} para ${row.employee.name} em ${formatDay(row.deliveredAt)}`}>
           <Link className="text-action" href={`${root}?edit=${encodeURIComponent(row.id)}`}>Editar</Link>
           {row.returnedQuantity === 0 && row.replacedWithoutReturn === 0 && <Link className="text-action danger" href={`${root}?apagar=${encodeURIComponent(row.id)}`}>Apagar</Link>}
-        </RowActions>] : [])])} />
+        </RowActions>)}
+          {returnAction(row) ? <div className="delivery-return-action">{returnAction(row)}</div> : !admin && "—"}</>] : [])])} />
   </>;
 }

@@ -41,11 +41,12 @@ for (const company of ["tsa", "lynx"] as const) {
       }
 
       const accounts = [
-        { ...admin, password: scenario.manager.password, role: "Administrador", task: "Gerenciar acessos" },
-        { ...scenario.manager, role: "Gestor", task: "Ver equipe" },
-        { ...scenario.supervisor, role: "Responsável Operacional (R.O.)", task: "Ver minha equipe" },
-        { ...scenario.operator, role: "Operador de estoque", task: "Ver fila de entregas" },
-        { ...scenario.employeeAccount, role: "Colaborador", task: "Solicitar item" },
+        // A gestão não tem mais "Tarefas de trabalho" na Visão geral (o menu já leva a essas telas).
+        { ...admin, password: scenario.manager.password, role: "Administrador", task: "Abrir relatórios" },
+        { ...scenario.manager, role: "Gestor", task: "Abrir relatórios" },
+        { ...scenario.supervisor, role: "Responsável Operacional (R.O.)", task: "Abrir relatórios" },
+        { ...scenario.operator, role: "Operador de estoque", task: "Abrir relatórios" },
+        { ...scenario.employeeAccount, role: "Colaborador", task: "Solicitar EPI" },
       ];
 
       for (const [index, account] of accounts.entries()) {
@@ -57,9 +58,13 @@ for (const company of ["tsa", "lynx"] as const) {
           await page.getByLabel("Senha", { exact: true }).fill(account.password);
           await page.getByRole("button", { name: "Entrar", exact: true }).click();
           await expect(page).toHaveURL(new RegExp(`${base}$`), { timeout: 15_000 });
-          await expect(page.getByRole("heading", { name: "Visão geral" })).toBeVisible();
+          // Só o administrador vê "Visão geral" no título; os demais são recebidos pelo primeiro nome.
+          await expect(page.getByRole("heading", { level: 1, name: index === 0 ? "Visão geral" : /^Olá, \S+!$/ })).toBeVisible();
           await expect(page.locator(".hero")).toContainText(account.role);
           await expect(page.getByRole("link", { name: account.task, exact: true })).toBeVisible();
+          if (account.task === "Abrir relatórios") for (const removed of ["Tarefas de trabalho", "Alertas de validade", "Pendências", "Histórico"]) {
+            await expect(page.getByRole("heading", { name: removed, exact: true })).toHaveCount(0);
+          }
           await expect(page.locator(".shell")).toHaveAttribute("data-company", company);
           const navigation = page.getByRole("navigation", { name: "Menu principal", exact: true });
           await expect(navigation.getByRole("link", { name: "Visão geral" })).toHaveAttribute("aria-current", "page");
@@ -81,6 +86,10 @@ for (const company of ["tsa", "lynx"] as const) {
             await expect(topbar.getByText(scenario.unit.name, { exact: index === 1 || index === 3 })).toBeVisible();
           }
           if (index === 4) {
+            // Colaborador: mesma tela no computador e no celular, sem os painéis que repetiam os cartões e Meus EPIs.
+            await expect(page.getByRole("region", { name: "Recebimento pendente" })).toBeVisible();
+            await expect(page.getByRole("region", { name: "Meus equipamentos" })).toBeVisible();
+            for (const removed of ["Pendências", "Histórico"]) await expect(page.getByRole("heading", { name: removed, exact: true })).toHaveCount(0);
             await expect(navigation.getByRole("link", { name: /^Meus pedidos.*1 em aberto$/ })).toBeVisible();
             await expect(navigation.getByRole("link", { name: /^Meus EPIs.*1 a confirmar$/ })).toBeVisible();
             await expect(topbar.getByRole("link", { name: "Abrir alertas" })).toHaveCount(0);
@@ -104,7 +113,7 @@ for (const company of ["tsa", "lynx"] as const) {
             await expect(page.getByRole("heading", { name: /^Olá,/ })).toBeVisible();
             await expect(page.getByRole("link", { name: "Solicitar EPI" })).toBeVisible();
             await expect(page.getByRole("region", { name: "Meus equipamentos" })).toContainText(scenario.uniform.item.name);
-            await expect(page.getByRole("link", { name: "Conferir recebimento" })).toHaveAttribute("href", `${base}/meus-epis#itens-a-confirmar`);
+            await expect(page.getByRole("link", { name: "Confirmar recebimento" })).toHaveAttribute("href", `${base}/meus-epis#itens-a-confirmar`);
             await expect(bottom.getByRole("link", { name: "Início" })).toHaveAttribute("aria-current", "page");
             await expect(bottom.getByRole("link", { name: /^Meus EPIs.*a confirmar$/ })).toBeVisible();
             await accessible(page, "Navegação inferior");
@@ -204,13 +213,14 @@ for (const company of ["tsa", "lynx"] as const) {
               await page.goto(`${base}/meus-epis`);
               await expect(page.getByRole("region", { name: "Itens esperados" })).toContainText("Faltam 2 un.");
               const item = page.getByRole("region", { name: "Itens em uso" }).getByRole("article");
-              const button = item.getByRole("button", { name: "Solicitar troca" });
+              const button = item.getByRole("button", { name: "Retirar de uso" });
               await expect(button).toBeVisible();
               expect.soft(await page.evaluate(() => document.documentElement.scrollWidth), `Meus EPIs, ${format}`).toBe(viewport.width);
               await accessible(page, `Meus EPIs, ${format}`);
               await button.click();
-              const dialog = page.getByRole("dialog", { name: "Solicitar troca" });
+              const dialog = page.getByRole("dialog", { name: "Retirar de uso" });
               await expect(dialog).toBeVisible();
+              await dialog.locator("select[name=retirementReason]").selectOption("TROCA");
               const size = await dialog.boundingBox();
               expect(size!.width).toBeLessThanOrEqual(viewport.width);
               expect(size!.height).toBeLessThanOrEqual(viewport.height);

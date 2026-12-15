@@ -240,10 +240,15 @@ test("devolução independente parcial e integral atualiza uso e estoque sem alt
     expect(await db.independentReturn.findFirst({ where: { companyId, deliveryId: paper.id } })).toMatchObject({ condition: "indisponivel", warehouseId: null, lotId: null });
     await logout(page);
 
-    // Reflexos para o colaborador: histórico e ficha mostram a devolução.
+    // Reflexo para o colaborador (a coluna "Situação do item" saiu do histórico): o item todo devolvido sai de "Itens em uso"
+    // e o devolvido em parte mostra só o que resta.
     await login(page, s.employeeAccount);
     await page.goto("/tsa/meus-epis");
-    await expect(page.getByRole("region", { name: "Resultados" })).toContainText("2 un. devolvidas em");
+    const inUse = page.getByRole("region", { name: "Itens em uso" });
+    await expect(inUse.locator(`[id="entrega-${delivery.id}"]`)).toHaveCount(0);
+    await expect(inUse.locator(`[id="entrega-${paper.id}"] dl > div:first-child dd`)).toHaveText("1");
+    await expect(page.getByRole("columnheader", { name: "Situação do item" })).toHaveCount(0);
+    await expect(page.getByRole("columnheader", { name: "CA", exact: true })).toBeVisible();
   } finally { await other.close(); await db.$disconnect(); }
 });
 

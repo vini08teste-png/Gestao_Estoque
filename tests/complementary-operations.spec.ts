@@ -12,134 +12,84 @@ async function login(page: Page, email: string, password: string) {
 }
 
 const logout = (page: Page) => page.locator(".sidebar").getByRole("button", { name: "Sair" }).click();
-const conferenceFields = (row: object) => {
-  const { conferenceRevision: _r, conferenceMissing: _m, conferenceAt: _a, ...rest } = row as Record<string, unknown>;
-  return rest;
-};
-
-test("entrega anterior confirmada fica a conferir sem gerar falta e a conferência por item preserva os registros", async ({ page, browser, baseURL }) => {
-  test.setTimeout(120_000);
+test("entregas anteriores contam como em uso, sem conferência, e os registros ficam como estavam", async ({ page }) => {
+  test.setTimeout(90_000);
   const db = testDb();
-  const other = await browser.newContext({ baseURL });
   try {
     const companyId = "tsa";
     const s = await seedScenario(db);
     const today = todayInBrazil();
-    const attachment = await db.deliveryProof.findFirstOrThrow({ where: { companyId, deliveryId: s.hiddenDelivery.id } });
     const older = { companyId, id: randomUUID() };
     const newer = { companyId, id: randomUUID() };
-    // Entrega antiga com baixa e confirmação anterior à migração.
+    // Entrega antiga confirmada e ficha de papel do mesmo item: as duas eram "a conferir" antes.
     await db.delivery.create({ data: { ...older, employeeId: s.worker.id, equipmentId: s.uniform.item.id, warehouseId: s.warehouse.id,
       lotId: s.uniform.lot.id, actorId: s.operator.id, quantity: 2, trackedUsage: false, deliveredAt: plusDays(today, -20),
-      receipt: { create: { actorId: s.employeeAccount.id } },
-      proof: { create: { name: attachment.name, mime: attachment.mime, content: attachment.content, sha256: attachment.sha256 } } } });
-    // Ficha de papel do mesmo item, mais recente.
+      receipt: { create: { actorId: s.employeeAccount.id } } } });
     await db.delivery.create({ data: { ...newer, employeeId: s.worker.id, equipmentId: s.uniform.item.id, historicalContractId: s.warehouse.id,
       contractNumber: s.warehouse.contractNumber, actorId: s.operator.id, quantity: 1, trackedUsage: false, deliveredAt: plusDays(today, -5),
       receipt: { create: { actorId: s.operator.id, historical: true } } } });
     await db.expectedItem.create({ data: { companyId, unitId: s.unit.id, equipmentId: s.uniform.item.id, quantity: 3 } });
-    const originals = await db.delivery.findMany({ where: { id: { in: [older.id, newer.id] } }, include: { receipt: true, proof: true }, orderBy: { deliveredAt: "asc" } });
-    const stockKey = { companyId, warehouseId: s.warehouse.id, lotId: s.uniform.lot.id };
-    const stock = await db.stock.findUniqueOrThrow({ where: { companyId_warehouseId_lotId: stockKey } });
-    const movements = await db.stockMovement.count({ where: { companyId } });
-    const deliveries = await db.delivery.count({ where: { companyId } });
+    const originals = await db.delivery.findMany({ where: { id: { in: [older.id, newer.id] } }, include: { receipt: true }, orderBy: { deliveredAt: "asc" } });
     const member = page.locator(".team-member").filter({ hasText: s.worker.name });
 
-    // Registro a conferir não gera falsa pendência de item faltante.
+    // O gestor vê as 3 unidades em uso, sem falta, sem "a conferir" e sem link de conferência.
     await login(page, s.manager.email, s.manager.password);
+    await expect(page.getByText("Unidades a conferir")).toHaveCount(0);
     await page.goto("/tsa/colaboradores?pendencia=faltantes");
     await expect(member).toHaveCount(0);
-    await page.goto("/tsa/colaboradores?pendencia=conferencia");
+    await page.goto("/tsa/colaboradores");
     await member.locator(":scope > summary").click();
-    await expect(member.locator(":scope > summary")).toContainText("3 A conferir");
+    await expect(member.locator(":scope > summary")).toContainText("3 Em uso");
+    await expect(member.locator(":scope > summary")).not.toContainText("A conferir");
     await member.getByRole("tab", { name: "Itens esperados" }).click();
-    await expect(member.getByRole("row").filter({ hasText: s.uniform.item.name })).toContainText("Aguardando conferência");
+    await expect(member.getByRole("row").filter({ hasText: s.uniform.item.name })).toContainText("Em uso");
+    await expect(page.getByRole("option", { name: "Registros anteriores a conferir" })).toHaveCount(0);
+    await expect(page.getByRole("link", { name: /Conferir EPIs|Conferir itens/ })).toHaveCount(0);
+    await page.goto(`/tsa/colaboradores?conferir=${s.worker.id}`);
+    await expect(page.getByRole("heading", { name: "Conferência de EPIs" })).toHaveCount(0);
     await logout(page);
+
+    // O colaborador vê os itens em uso, sem a seção "a conferir" e sem falta.
     await login(page, s.employeeAccount.email, s.employeeAccount.password);
+    await expect(page.getByText("Unidades a conferir")).toHaveCount(0);
     await page.goto("/tsa/meus-epis");
-    await expect(page.locator("#itens-esperados + ul")).toContainText("3 un. aguardando conferência");
+    await expect.poll(async () => (await page.getByRole("region", { name: "Itens em uso" }).locator("article dl > div:first-child dd").allInnerTexts())
+      .reduce((sum, value) => sum + Number(value), 0)).toBe(3);
+    await expect(page.locator("#itens-a-conferir")).toHaveCount(0);
     await expect(page.getByText(/Faltam \d+ un\./)).toHaveCount(0);
-    await logout(page);
 
-    // Permissões: operador, R.O. fora do escopo e outra empresa não acessam a conferência.
-    await login(page, s.operator.email, s.operator.password);
-    expect((await page.request.get(`/tsa/colaboradores?conferir=${s.worker.id}`)).status()).toBe(404);
-    await logout(page);
-    const second = await other.newPage();
-    await login(second, s.supervisor.email, s.supervisor.password);
-    expect((await second.request.get(`/tsa/colaboradores?conferir=${s.outside.id}`)).status()).toBe(404);
-    await login(page, s.manager.email, s.manager.password);
-    expect((await page.request.get(`/lynx/colaboradores?conferir=${s.worker.id}`)).status()).toBe(404);
+    // Nada foi gravado nas entregas.
+    const updated = await db.delivery.findMany({ where: { id: { in: [older.id, newer.id] } }, include: { receipt: true }, orderBy: { deliveredAt: "asc" } });
+    expect(updated).toEqual(originals);
+  } finally { await db.$disconnect(); }
+});
 
-    // Conferência de quantidade inferior à registrada e tentativa concorrente com tela desatualizada.
-    const conference = `/tsa/colaboradores?conferir=${s.worker.id}`;
-    await Promise.all([page.goto(conference), second.goto(conference)]);
-    const card = page.getByRole("article", { name: s.uniform.item.name });
-    const stale = second.getByRole("article", { name: s.uniform.item.name });
-    await expect(card.locator("dd").nth(0)).toHaveText("3");
-    await card.getByLabel("Quantidade em posse do colaborador").fill("2");
-    await card.getByRole("button", { name: "Registrar conferência" }).click();
-    await expect(card.getByRole("button", { name: "Corrigir conferência" })).toBeVisible();
-    await expect(card.locator("dd").nth(2)).toHaveText("2");
-    await expect(card.locator("dd").nth(3)).toHaveText("1");
-    const state = async () => (await db.delivery.findMany({ where: { id: { in: [older.id, newer.id] } }, orderBy: { deliveredAt: "asc" },
-      select: { conferenceRevision: true, conferenceMissing: true } }));
-    expect(await state()).toEqual([{ conferenceRevision: 1, conferenceMissing: 1 }, { conferenceRevision: 1, conferenceMissing: 0 }]);
-    await stale.getByLabel("Quantidade em posse do colaborador").fill("3");
-    await stale.getByRole("button", { name: "Registrar conferência" }).click();
-    await expect(stale.getByRole("alert")).toContainText("O registro mudou");
-    expect(await state()).toEqual([{ conferenceRevision: 1, conferenceMissing: 1 }, { conferenceRevision: 1, conferenceMissing: 0 }]);
-
-    // Conferência duplicada da mesma quantidade é rejeitada; a correção preserva a auditoria.
-    await expect(card.getByLabel("Quantidade em posse do colaborador")).toHaveValue("2");
-    await card.getByRole("button", { name: "Corrigir conferência" }).click();
-    await expect(card.getByRole("alert")).toContainText("já está registrada");
-    await card.getByLabel("Quantidade em posse do colaborador").fill("3");
-    await card.getByRole("button", { name: "Corrigir conferência" }).click();
-    await expect(card.locator("dd").nth(2)).toHaveText("3");
-    expect(await state()).toEqual([{ conferenceRevision: 2, conferenceMissing: 0 }, { conferenceRevision: 1, conferenceMissing: 0 }]);
-    await page.goto("/tsa/colaboradores?pendencia=faltantes");
-    await expect(member).toHaveCount(0);
-    await page.goto(conference);
-    await card.getByLabel("Quantidade em posse do colaborador").fill("1");
-    await card.getByRole("button", { name: "Corrigir conferência" }).click();
-    await expect(card.locator("dd").nth(3)).toHaveText("2");
-    expect(await state()).toEqual([{ conferenceRevision: 3, conferenceMissing: 2 }, { conferenceRevision: 1, conferenceMissing: 0 }]);
-    const events = await db.equipmentEvent.findMany({ where: { companyId, subjectId: s.worker.id, kind: { startsWith: "EQUIPMENT_CHECK" } },
-      orderBy: { occurredAt: "asc" } });
-    expect(events.map(({ kind, actorId }) => [kind, actorId])).toEqual([
-      ["EQUIPMENT_CHECKED", s.manager.id], ["EQUIPMENT_CHECK_CORRECTED", s.manager.id], ["EQUIPMENT_CHECK_CORRECTED", s.manager.id]]);
-    expect(JSON.parse(events[2].note!)).toMatchObject({ before: { located: 3, notLocated: 0 }, after: { located: 1, notLocated: 2 } });
-
-    // Item físico sem registro fica identificado, sem criar entrega.
-    await card.page().locator("#itens-sem-registro + section").getByLabel("Item").selectOption(s.scarce.item.id);
-    await page.locator("#itens-sem-registro + section").getByLabel("Quantidade").fill("1");
-    await page.getByRole("button", { name: "Salvar identificação" }).click();
-    await expect(page.locator("#itens-sem-registro + section")).toContainText(`${s.scarce.item.name} · 1 un.`);
-
-    // Entregas, comprovantes, estoque e movimentações permanecem como estavam.
-    const updated = await db.delivery.findMany({ where: { id: { in: [older.id, newer.id] } }, include: { receipt: true, proof: true }, orderBy: { deliveredAt: "asc" } });
-    expect(updated.map(conferenceFields)).toEqual(originals.map(conferenceFields));
-    expect(await db.stock.findUniqueOrThrow({ where: { companyId_warehouseId_lotId: stockKey } })).toEqual(stock);
-    expect(await db.stockMovement.count({ where: { companyId } })).toBe(movements);
-    expect(await db.delivery.count({ where: { companyId } })).toBe(deliveries);
-    expect(await db.deliveryReturn.count({ where: { deliveryId: { in: [older.id, newer.id] } } })).toBe(0);
-
-    // Faltante aparece quando a conferência confirma menos do que o esperado.
-    await page.goto("/tsa/colaboradores?pendencia=faltantes");
-    await member.locator(":scope > summary").click();
-    await member.getByRole("tab", { name: "Itens esperados" }).click();
-    await expect(member.getByRole("row").filter({ hasText: s.uniform.item.name })).toContainText("Faltam 2 un.");
-    await logout(page);
-
-    // O colaborador consulta o resultado da conferência.
+test("item aguardando confirmação tem só Confirmar e Não confirmar, e Não confirmar registra o motivo", async ({ page }) => {
+  test.setTimeout(60_000);
+  const db = testDb();
+  try {
+    const companyId = "tsa";
+    const s = await seedScenario(db);
+    const pendingId = randomUUID();
+    await db.delivery.create({ data: { companyId, id: pendingId, employeeId: s.worker.id, equipmentId: s.uniform.item.id, warehouseId: s.warehouse.id,
+      lotId: s.uniform.lot.id, actorId: s.operator.id, quantity: 1, deliveredAt: todayInBrazil() } });
     await login(page, s.employeeAccount.email, s.employeeAccount.password);
     await page.goto("/tsa/meus-epis");
-    await expect(page.getByRole("region", { name: "Itens em uso" })).toContainText("1 unidades registradas em uso.");
-    await expect(page.getByRole("region", { name: "Resultados" })).toContainText("0 em uso · 2 não localizada(s)");
-    await expect(page.locator("#itens-esperados + ul")).toContainText("Faltam 2 un.");
-    await expect(page.locator("#itens-sem-registro + ul")).toContainText(s.scarce.item.name);
-  } finally { await other.close(); await db.$disconnect(); }
+    const card = page.locator(`[id="entrega-${pendingId}"]`);
+    await expect(card.getByRole("button", { name: /Confirm(o que recebi|ar recebimento)/ })).toBeVisible();
+    await expect(card.getByText("Problemas com este item")).toHaveCount(0);
+    await expect(card.getByText("Mais opções")).toHaveCount(0);
+    await card.getByText("Não confirmar", { exact: true }).click();
+    await card.locator("select[name=retirementReason]").selectOption("OTHER");
+    await card.getByLabel("O que aconteceu?").fill("Não recebi este item.");
+    await card.getByRole("button", { name: "Não confirmar o recebimento" }).click();
+    await expect(page.getByRole("status")).toContainText("Recebimento não confirmado");
+    await expect(card).toHaveCount(0);
+    await expect(page.locator(".personal-retired-card").filter({ hasText: s.uniform.item.name })).toBeVisible();
+    const saved = await db.delivery.findUniqueOrThrow({ where: { companyId_id: { companyId, id: pendingId } }, include: { receipt: true, retirement: true } });
+    expect(saved.receipt).toBeNull();
+    expect(saved.retirement).toMatchObject({ reason: "OTHER", note: "Não recebi este item." });
+  } finally { await db.$disconnect(); }
 });
 
 test("encerramento administrativo libera contrato, preserva recebimento sem assinatura e bloqueia contrato encerrado", async ({ page }) => {
@@ -247,7 +197,6 @@ test("remover a última responsabilidade operacional afeta só a empresa e não 
     expect(await db.equipmentEvent.count({ where: { companyId, subjectId: { in: [ro.employeeId!, onlyManager.id] }, kind: "OPERATIONAL_RESPONSIBILITY_CHANGED" } })).toBe(2);
     await logout(page);
     await login(page, s.supervisor.email, s.supervisor.password);
-    expect((await page.request.get(`/tsa/colaboradores?conferir=${s.worker.id}`)).status()).toBe(404);
     await page.goto("/tsa/meus-epis");
     await expect(page.getByRole("heading", { name: "Meus EPIs", level: 1 })).toBeVisible();
   } finally { await db.$disconnect(); }

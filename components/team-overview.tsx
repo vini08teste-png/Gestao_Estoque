@@ -2,13 +2,13 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { Icon } from "@/components/icon";
 import { TeamMemberTabs } from "@/components/team-member-tabs";
+import { Validity } from "@/components/validity";
 import type { Role } from "@/generated/prisma/enums";
 import type { AccessScope } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { canGrantSupervisorAccess, managedContracts } from "@/lib/directory";
-import { canCheckEquipment, handlesStock, requestWhere } from "@/lib/equipment-access";
-import { brazilDay, expectedByRole, formatDay, itemsInUse, plusDays, remainingItemQuantity, requestLabels, todayInBrazil, tracksUsage } from "@/lib/equipment";
-import { historicalReceiptLabel } from "@/lib/receipt-signature";
+import { handlesStock, requestWhere } from "@/lib/equipment-access";
+import { brazilDay, caText, expectedByRole, formatDay, itemsInUse, plusDays, remainingItemQuantity, requestLabels, todayInBrazil } from "@/lib/equipment";
 import { openRequestStatuses, unitDeliveryWhere, type Query } from "@/lib/reporting";
 import { employeeCompanyName, stockContractLabel } from "@/lib/organization";
 
@@ -33,7 +33,6 @@ const pendingOptions = {
   confirmacao: "Recebimentos a confirmar",
   pedidos: "Pedidos em aberto",
   faltantes: "Itens esperados em falta",
-  conferencia: "Registros anteriores a conferir",
   validade: "Validades próximas ou vencidas",
   "sem-configuracao": "Sem configuração de itens esperados",
 } as const;
@@ -61,15 +60,6 @@ function TeamTable({ label, columns, rows, empty }: {
           <td key={index} role="cell"><span className="team-mobile-label" aria-hidden="true">{columns[index]}</span><div>{cell}</div></td>)}
       </tr>)}</tbody>
     </table>
-  </div>;
-}
-
-function Validity({ value, today, deadline }: { value: Date | null; today: Date; deadline: Date }) {
-  if (!value) return missingValue;
-  return <div className="team-validity">
-    <time dateTime={value.toISOString().slice(0, 10)}>{formatDay(value)}</time>
-    {value < today ? <span className="badge deadline-danger">Vencida</span> :
-      value <= deadline ? <span className="badge deadline-warning">A vencer</span> : null}
   </div>;
 }
 
@@ -111,15 +101,15 @@ export async function TeamOverview({ scope, people, search, status, filters }: {
     return ids.length ? [...new Set(ids)] : [person.unitId];
   };
   const employeeId = { in: scopedPeople.map(({ id }) => id) };
-  const [deliveries, requests, expected, unregistered] = await Promise.all(scopedPeople.length ? [
+  const [deliveries, requests, expected] = await Promise.all(scopedPeople.length ? [
     db.delivery.findMany({
       where: { employeeId, AND: [unitDeliveryWhere(scope, unit), ...(contract ? [contract === "sem-contrato" ?
         { warehouseId: null, historicalContractId: null } : { OR: [{ warehouseId: contract }, { historicalContractId: contract }] }] : [])] },
       select: {
-        id: true, employeeId: true, equipmentId: true, quantity: true, returnedQuantity: true, replacedWithoutReturn: true, trackedUsage: true, warehouseId: true,
-        conferenceRevision: true, conferenceMissing: true, conferenceAt: true, receiptClosureReason: true,
+        id: true, employeeId: true, equipmentId: true, quantity: true, returnedQuantity: true, replacedWithoutReturn: true, warehouseId: true,
+        conferenceMissing: true, receiptClosureReason: true,
         historicalContractId: true, contractNumber: true, deliveredAt: true,
-        equipment: { select: { name: true, caExpiresAt: true } }, stock: { select: { lot: { select: { expiresAt: true } },
+        equipment: { select: { name: true, certificate: true, caExpiresAt: true } }, stock: { select: { lot: { select: { expiresAt: true } },
           warehouse: { select: { name: true, contractNumber: true, active: true } } } }, historicalContract: { select: { active: true } },
         receipt: { select: { historical: true } }, retirement: { select: { deliveryId: true } },
       },
@@ -130,31 +120,27 @@ export async function TeamOverview({ scope, people, search, status, filters }: {
         ...(contract && { contractId: contract === "sem-contrato" ? null : contract }) },
       select: {
         id: true, employeeId: true, requestedItem: true, quantity: true, status: true, openedAt: true,
-        equipment: { select: { name: true } }, contract: { select: { name: true, contractNumber: true } },
+        equipment: { select: { name: true, certificate: true } }, contract: { select: { name: true, contractNumber: true } },
       },
       orderBy: [{ openedAt: "desc" }, { id: "desc" }],
     }),
     db.expectedItem.findMany({
       where: { companyId: scope.companyId, equipment: { active: true },
         OR: [{ unitId: null }, { unitId: { in: [...new Set(scopedPeople.flatMap(ruleUnits))] } }] },
-      select: { unitId: true, jobTitle: true, equipmentId: true, quantity: true, equipment: { select: { name: true } } },
+      select: { unitId: true, jobTitle: true, equipmentId: true, quantity: true, equipment: { select: { name: true, certificate: true } } },
       orderBy: { equipment: { name: "asc" } },
     }),
-    db.unregisteredEquipment.findMany({ where: { companyId: scope.companyId, employeeId },
-      select: { employeeId: true, equipmentId: true, quantity: true, equipment: { select: { name: true } } }, orderBy: { equipment: { name: "asc" } } }),
-  ] as const : [[], [], [], []] as const);
-  const unregisteredByPerson = Map.groupBy(unregistered, ({ employeeId }) => employeeId);
+  ] as const : [[], [], []] as const);
   const deliveriesByPerson = Map.groupBy(deliveries, ({ employeeId }) => employeeId);
   const carried = managedIds && scopedPeople.length ? await db.delivery.findMany({
     where: { companyId: scope.companyId, employeeId, voidedAt: null, receiptClosureReason: null, retirement: null,
       AND: [
-        { OR: [{ trackedUsage: true }, { conferenceRevision: { gt: 0 } }] },
         { OR: [{ warehouseId: null }, { warehouseId: { notIn: [...managedIds] } }] },
         { OR: [{ historicalContractId: null }, { historicalContractId: { notIn: [...managedIds] } }] },
         { OR: [{ receipt: { isNot: null } }, { warehouseId: null }] },
       ] },
     select: { employeeId: true, equipmentId: true, quantity: true, returnedQuantity: true, replacedWithoutReturn: true, conferenceMissing: true,
-      equipment: { select: { name: true } } },
+      equipment: { select: { name: true, certificate: true } } },
   }) : [];
   const carriedByPerson = Map.groupBy(carried, ({ employeeId }) => employeeId);
   const requestsByPerson = Map.groupBy(requests, ({ employeeId }) => employeeId);
@@ -163,9 +149,8 @@ export async function TeamOverview({ scope, people, search, status, filters }: {
   const deadline = plusDays(today, scope.company.alertDays.at(-1) ?? 30);
   const members = scopedPeople.map((person) => {
     const delivered = deliveriesByPerson.get(person.id) ?? [];
-    const eligible = itemsInUse(delivered.filter(({ receipt, warehouseId }) => receipt || !warehouseId));
-    const current = eligible.filter(tracksUsage);
-    const legacy = eligible.filter((row) => !tracksUsage(row));
+    // Em uso: entregas recebidas, inclusive as anteriores registradas por ficha.
+    const current = itemsInUse(delivered.filter(({ receipt, warehouseId }) => receipt || !warehouseId));
     const waiting = itemsInUse(delivered.filter(({ receipt, warehouseId, receiptClosureReason }) => warehouseId && !receipt && !receiptClosureReason));
     const open = requestsByPerson.get(person.id) ?? [];
     const unitRules = [...(expectedByUnit.get(null) ?? []), ...ruleUnits(person).flatMap((id) => expectedByUnit.get(id) ?? [])];
@@ -174,32 +159,28 @@ export async function TeamOverview({ scope, people, search, status, filters }: {
     for (const row of current) {
       inUse.set(row.equipmentId, (inUse.get(row.equipmentId) ?? 0) + remainingItemQuantity(row));
     }
-    const carriedItems = new Map<string, { name: string; quantity: number }>();
+    const carriedItems = new Map<string, { name: string; certificate: string | null; quantity: number }>();
     for (const row of carriedByPerson.get(person.id) ?? []) {
       const quantity = remainingItemQuantity(row);
       if (!quantity) continue;
       inUse.set(row.equipmentId, (inUse.get(row.equipmentId) ?? 0) + quantity);
-      carriedItems.set(row.equipmentId, { name: row.equipment.name, quantity: (carriedItems.get(row.equipmentId)?.quantity ?? 0) + quantity });
+      carriedItems.set(row.equipmentId, { name: row.equipment.name, certificate: row.equipment.certificate,
+        quantity: (carriedItems.get(row.equipmentId)?.quantity ?? 0) + quantity });
     }
     const toConfirm = new Map<string, number>();
     for (const row of waiting) {
       toConfirm.set(row.equipmentId, (toConfirm.get(row.equipmentId) ?? 0) + remainingItemQuantity(row));
     }
-    const review = new Map<string, number>();
-    for (const row of legacy) review.set(row.equipmentId, (review.get(row.equipmentId) ?? 0) + remainingItemQuantity(row));
     const checklist = byItem.sort((a, b) => a.equipment.name.localeCompare(b.equipment.name, "pt-BR")).map((rule) => {
       const confirmed = inUse.get(rule.equipmentId) ?? 0;
       const waiting = toConfirm.get(rule.equipmentId) ?? 0;
-      const toReview = review.get(rule.equipmentId) ?? 0;
-      const missing = Math.max(0, rule.quantity - confirmed - waiting - toReview);
-      return { ...rule, missing, waiting, confirmed, toReview };
+      const missing = Math.max(0, rule.quantity - confirmed - waiting);
+      return { ...rule, missing, waiting, confirmed };
     });
     const validity = [...current, ...waiting].filter((row) =>
       [row.equipment.caExpiresAt, row.stock?.lot.expiresAt].some((date) => date && date <= deadline)).length;
     return {
-      person, current, legacy, carriedItems, waiting, open, checklist, validity, configured: unitRules.length > 0,
-      unregistered: unregisteredByPerson.get(person.id) ?? [],
-      unitsToReview: legacy.reduce((sum, row) => sum + remainingItemQuantity(row), 0),
+      person, current, carriedItems, waiting, open, checklist, validity, configured: unitRules.length > 0,
       unitsInUse: [...inUse.values()].reduce((sum, quantity) => sum + quantity, 0),
       missing: checklist.filter((row) => row.missing).length,
     };
@@ -208,7 +189,6 @@ export async function TeamOverview({ scope, people, search, status, filters }: {
       case "confirmacao": return member.waiting.length > 0;
       case "pedidos": return member.open.length > 0;
       case "faltantes": return member.missing > 0;
-      case "conferencia": return member.legacy.length > 0;
       case "validade": return member.validity > 0;
       case "sem-configuracao": return member.person.active && !member.configured;
       default: return true;
@@ -217,20 +197,17 @@ export async function TeamOverview({ scope, people, search, status, filters }: {
   const summaries = [
     { label: "Colaboradores", total: members.length },
     { label: "Itens em uso", total: members.reduce((count, row) => count + row.unitsInUse, 0) },
-    { label: "Unidades a conferir", total: members.reduce((count, row) => count + row.unitsToReview, 0) },
     { label: "Recebimentos pendentes", total: members.reduce((count, row) => count + row.waiting.length, 0) },
     { label: "Pedidos em aberto", total: members.reduce((count, row) => count + row.open.length, 0) },
   ];
   const returns = handlesStock(scope);
   const deliveryTable = (rows: typeof deliveries, confirmation: boolean) => <TeamTable label={confirmation ? "Recebimentos a confirmar" : "Itens em uso"}
-    columns={["Item", "Qtd.", "Data da entrega", "Validade do equipamento", "Validade do CA", "Situação", ...(returns ? ["Devolução"] : [])]}
+    columns={["Item", "CA", "Qtd.", "Data da entrega", "Validade do equipamento", "Validade do CA", ...(returns ? ["Devolução"] : [])]}
     rows={rows.map((row) => [row.id, <>{row.equipment.name}<br /><small>{row.contractNumber ??
-      (row.stock ? stockContractLabel(row.stock.warehouse) : "Contrato não informado")}</small></>, remainingItemQuantity(row), formatDay(row.deliveredAt),
+      (row.stock ? stockContractLabel(row.stock.warehouse) : "Contrato não informado")}</small></>, caText(row.equipment.certificate),
+      remainingItemQuantity(row), formatDay(row.deliveredAt),
       <Validity value={row.stock?.lot.expiresAt ?? null} today={today} deadline={deadline} />,
       <Validity value={row.equipment.caExpiresAt} today={today} deadline={deadline} />,
-      confirmation ? <span className="badge deadline-warning">A confirmar</span> : row.conferenceAt && !row.trackedUsage ?
-        <>Conferido em {formatDay(brazilDay(row.conferenceAt))}{row.conferenceMissing > 0 && <><br /><small>{row.conferenceMissing} un. não localizada(s)</small></>}</> :
-        row.receipt?.historical ? historicalReceiptLabel : row.warehouseId ? "Em uso" : "Entrega anterior",
       ...(returns ? [!(row.stock?.warehouse.active ?? row.historicalContract?.active ?? true) ? <small>Contrato encerrado</small> :
         <Link className="text-action" aria-label={`Registrar devolução de ${row.equipment.name}`}
           href={`/${scope.companyId}/entregas?devolver=${encodeURIComponent(row.id)}&voltar=${encodeURIComponent(base)}`}>Registrar devolução</Link>] : []),
@@ -262,13 +239,11 @@ export async function TeamOverview({ scope, people, search, status, filters }: {
         </div>
       </details>
     </form>
-    {members.length ? <div className="team-list">{members.map(({ person, current, legacy, carriedItems, waiting, open, checklist, validity, configured, unitsInUse, missing, unregistered, unitsToReview }) => {
+    {members.length ? <div className="team-list">{members.map(({ person, current, carriedItems, waiting, open, checklist, validity, configured, unitsInUse, missing }) => {
       const supervisorAccess = person.scope?.active && person.scope.role === "SUPERVISOR";
       const canGrant = Boolean(person.contractId || person.contractLinks.length) && canGrantSupervisorAccess(scope) &&
         (!person.scope || (person.scope.active && ["EMPLOYEE", "SUPERVISOR"].includes(person.scope.role)));
       const teamContracts = linksFor(person);
-      const conferencePath = `${base}?conferir=${encodeURIComponent(person.id)}`;
-      const canCheck = person.active && canCheckEquipment(scope);
       const expectedEmpty = !person.active ? "O acompanhamento de itens esperados se aplica aos colaboradores ativos." :
         configured ? "Nenhum item esperado para esta função pelas regras cadastradas." : "Itens esperados ainda não configurados para esta unidade.";
       return <details className="panel team-member" key={person.id}>
@@ -279,7 +254,6 @@ export async function TeamOverview({ scope, people, search, status, filters }: {
           <span className="team-counts">
             <span><strong>{unitsInUse}</strong> Em uso</span>
             <span className={waiting.length ? "team-count-pending" : undefined}><strong>{waiting.length}</strong> A confirmar</span>
-            {unitsToReview > 0 && <span className="team-count-pending"><strong>{unitsToReview}</strong> A conferir</span>}
             <span><strong>{open.length}</strong> Em aberto</span>
             {(missing > 0 || validity > 0) && <span className="badge deadline-warning team-count-alert">
               {missing > 0 ? `${missing} em falta` : `${validity} com alerta de validade`}
@@ -298,7 +272,6 @@ export async function TeamOverview({ scope, people, search, status, filters }: {
             <div className="panel">
               <Link className="text-action" href={`/${scope.companyId}/entregas?edit=ficha&colaborador=${encodeURIComponent(person.id)}`}>Registrar entregas anteriores</Link>
               <Link className="text-action" href={`/${scope.companyId}/relatorios?tipo=ficha&colaborador=${encodeURIComponent(person.id)}`}>Abrir ficha individual</Link>
-              {canCheck && <Link className="text-action" href={conferencePath}>Conferir EPIs</Link>}
               {canGrant && <Link className="text-action" href={`${base}?encarregado=${encodeURIComponent(person.id)}`}>Gerenciar responsabilidade operacional</Link>}
             </div>
           </details>}
@@ -309,27 +282,18 @@ export async function TeamOverview({ scope, people, search, status, filters }: {
           tabs={[
             { label: "Em uso", content: <>{deliveryTable(current, false)}
               {carriedItems.size > 0 && <details className="record-details"><summary>Itens em uso de outros contratos</summary>
-                <TeamTable label="Itens em uso de outros contratos" columns={["Item", "Qtd."]}
-                  rows={[...carriedItems].map(([id, item]) => [id, item.name, item.quantity])} empty="" />
-              </details>}
-              {legacy.length > 0 && <details className="record-details"><summary>Registros anteriores a conferir ({legacy.length})</summary>
-                {canCheck && <Link className="text-action" href={conferencePath}>Conferir itens</Link>}
-                <TeamTable label="Registros anteriores a conferir" columns={["Item", "Qtd.", "Data da entrega"]}
-                  rows={legacy.map((row) => [row.id, row.equipment.name, remainingItemQuantity(row), formatDay(row.deliveredAt)])} empty="" />
-              </details>}
-              {unregistered.length > 0 && <details className="record-details"><summary>Itens encontrados sem registro ({unregistered.length})</summary>
-                <TeamTable label="Itens encontrados sem registro" columns={["Item", "Qtd."]}
-                  rows={unregistered.map((row) => [row.equipmentId, row.equipment.name, row.quantity])} empty="" />
+                <TeamTable label="Itens em uso de outros contratos" columns={["Item", "CA", "Qtd."]}
+                  rows={[...carriedItems].map(([id, item]) => [id, item.name, caText(item.certificate), item.quantity])} empty="" />
               </details>}</> },
             { label: "A confirmar", content: deliveryTable(waiting, true) },
-            { label: "Pedidos em aberto", content: <TeamTable label="Pedidos em aberto" columns={["Item", "Qtd.", "Data do pedido", "Situação"]}
+            { label: "Pedidos em aberto", content: <TeamTable label="Pedidos em aberto" columns={["Item", "CA", "Qtd.", "Data do pedido", "Situação"]}
               rows={open.map((item) => [item.id, <>{item.equipment?.name ?? item.requestedItem ?? missingValue}<br />
-                <small>{item.contract ? stockContractLabel(item.contract) : "Contrato não informado"}</small></>, item.quantity,
+                <small>{item.contract ? stockContractLabel(item.contract) : "Contrato não informado"}</small></>, caText(item.equipment?.certificate), item.quantity,
                 formatDay(brazilDay(item.openedAt)), requestLabels[item.status]])} empty="Nenhum pedido em aberto." /> },
-            { label: "Itens esperados", content: <TeamTable label="Itens esperados" columns={["Item", "Qtd. esperada", "Em uso", "A confirmar", "A conferir", "Situação"]}
-              rows={checklist.map((item) => [item.equipmentId, item.equipment.name, item.quantity, item.confirmed, item.waiting, item.toReview,
+            { label: "Itens esperados", content: <TeamTable label="Itens esperados" columns={["Item", "CA", "Qtd. esperada", "Em uso", "A confirmar", "Situação"]}
+              rows={checklist.map((item) => [item.equipmentId, item.equipment.name, caText(item.equipment.certificate), item.quantity, item.confirmed, item.waiting,
                 item.missing ? <span className="badge deadline-danger">Faltam {item.missing} un.</span> :
-                  item.confirmed >= item.quantity ? "Em uso" : <span className="badge deadline-warning">{item.toReview ? "Aguardando conferência" : "A confirmar"}</span>,
+                  item.confirmed >= item.quantity ? "Em uso" : <span className="badge deadline-warning">A confirmar</span>,
               ])} empty={expectedEmpty} /> },
           ]} />
       </details>;
