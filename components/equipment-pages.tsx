@@ -29,7 +29,7 @@ import { db } from "@/lib/db";
 import { canCloseContract, canTransferStock } from "@/lib/contract-operations";
 import { contractStockWhere, employeeContractsWhere, employeesWhere, managedContracts, unitsWhere } from "@/lib/directory";
 import { canCloseReceipt, canEditEquipment, canSetStockMinimum, deliveriesAwaitingReceipt, deliveryCorrectionFields, handlesStock, hasPersonalEquipment, operationalDeliveryWhere, ownEmployeeId, personalDeliveryWhere, requestWhere } from "@/lib/equipment-access";
-import { administrativelyClosedReceipt, brazilDay, caText, formatDay, inputDay, itemsInUse, plusDays, receiptClosureReasons, remainingItemQuantity, requestLabels, retirementLabels, todayInBrazil, itemPhotoUrl } from "@/lib/equipment";
+import { administrativelyClosedReceipt, brazilDay, caExpired, caText, formatDay, inputDay, itemsInUse, plusDays, receiptClosureReasons, remainingItemQuantity, requestLabels, retirementLabels, todayInBrazil, itemPhotoUrl } from "@/lib/equipment";
 import { contractNumberLabel, deliveryHistoryTitle, inventoryTitle, isCompany, itemCatalogTitle, operationRequestTab, personalEquipmentTitle, personalRequestsTitle, stockContractLabel } from "@/lib/organization";
 import { activeReceiptTerm, historicalReceiptLabel, receiptConsent, receiptHash, receiptPreview, receiptSignaturePath, receiptTitle } from "@/lib/receipt-signature";
 import { openRequestStatuses, reportFilters, type Query } from "@/lib/reporting";
@@ -479,7 +479,7 @@ export async function Requests({ scope, edit, status, sent, queue = "", personal
     // Só o que a tela precisa (nome, CA, validade, fabricante e foto) vai para o navegador.
     const requestOptions = equipment.map((row): RequestOption => ({
       id: row.id, name: row.name, certificate: row.certificate, maker: row.makerModel.trim() || null,
-      validUntil: row.caExpiresAt ? formatDay(row.caExpiresAt) : null, expired: row.caExpiresAt ? row.caExpiresAt < today : false,
+      validUntil: row.caExpiresAt ? formatDay(row.caExpiresAt) : null, expired: caExpired(row, today),
       photo: itemPhotoUrl(companyId, row),
     }));
     return <>
@@ -768,16 +768,19 @@ export async function Deliveries({ scope, create, requestId, registered, paper =
           warehouse: { ...contractStockWhere(scope), ...(request?.contractId && { AND: [{ id: request.contractId }] }), active: true,
             unit: { ...unitsWhere(scope), active: true, ...(request && { id: request.unitId }) } },
           lot: { ...availableLotWhere(today), ...(request?.equipmentId && { equipmentId: request.equipmentId }) } },
-        select: { warehouseId: true, quantity: true, lot: { select: { equipment: { select: { id: true, name: true, certificate: true } } } } },
+        select: { warehouseId: true, quantity: true, lot: { select: { equipment: { select: { id: true, name: true, certificate: true, caExpiresAt: true } } } } },
         orderBy: { lot: { equipment: { name: "asc" } } },
       }),
       paper ? db.equipment.findMany({ where: { companyId, active: true }, select: { id: true, name: true, certificate: true }, orderBy: { name: "asc" } }) : [],
     ]);
     if (!request && employeeId && !people.some(({ id }) => id === employeeId)) notFound();
-    const totals = new Map<string, { warehouseId: string; item: typeof items[number]; quantity: number }>();
+    // CA vencido na entrega: só aviso (o estoque comprado enquanto o CA valia ainda pode ser entregue).
+    const expiredOn = (item: { caExpiresAt: Date | null }) => caExpired(item, today) && item.caExpiresAt ? formatDay(item.caExpiresAt) : null;
+    const totals = new Map<string, { warehouseId: string; item: typeof items[number] & { caExpiredOn: string | null }; quantity: number }>();
     for (const { warehouseId, lot: { equipment }, quantity } of stocks) {
       const key = JSON.stringify([warehouseId, equipment.id]);
-      const row = totals.get(key) ?? { warehouseId, item: equipment, quantity: 0 };
+      const row = totals.get(key) ?? { warehouseId, quantity: 0,
+        item: { id: equipment.id, name: equipment.name, certificate: equipment.certificate, caExpiredOn: expiredOn(equipment) } };
       row.quantity += quantity;
       totals.set(key, row);
     }
@@ -794,7 +797,7 @@ export async function Deliveries({ scope, create, requestId, registered, paper =
           continueLabel={paper || request ? undefined : "Salvar e continuar"} reset={!request}>
           <DeliveryFields key={employeeId} companyId={companyId} people={people} warehouses={warehouses} stocks={[...totals.values()]} items={items}
             paper={paper} employeeId={employeeId} requireLinkedContract={scope.role === "SUPERVISOR"} today={inputDay(today)} request={request ? {
-            name: request.employee.name, equipment: request.equipment!.name, unitId: request.unitId,
+            name: request.employee.name, equipment: request.equipment!.name, caExpiredOn: expiredOn(request.equipment!), unitId: request.unitId,
             quantity: request.quantity, minDate: inputDay(brazilDay(request.openedAt)),
             itemReturn: request.replacementFor ? {
               equipment: request.replacementFor.equipment.name, earliest: inputDay(request.replacementFor.deliveredAt),

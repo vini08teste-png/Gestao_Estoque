@@ -10,9 +10,11 @@ export type RequestOption = {
 
 const normalize = (value: string) => value.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLocaleLowerCase("pt-BR").replace(/\s+/g, " ").trim();
 
-export function RequestEquipmentField({ options, selected = "" }: { options: RequestOption[]; selected?: string }) {
-  // "selected" vem do Catálogo de itens ("Solicitar este item"); só vale se o item estiver na lista.
-  const preselected = options.some(({ id }) => id === selected);
+export function RequestEquipmentField({ options: all, selected = "" }: { options: RequestOption[]; selected?: string }) {
+  // Itens com CA vencido aparecem apagados no fim da lista e não podem ser escolhidos (o servidor também recusa).
+  const options = [...all.filter(({ expired }) => !expired), ...all.filter(({ expired }) => expired)];
+  // "selected" vem do Catálogo de itens ("Solicitar este item"); só vale se o item estiver na lista e puder ser pedido.
+  const preselected = options.some(({ id, expired }) => id === selected && !expired);
   const [choice, setChoice] = useState(options.length ? preselected ? selected : "" : "__other");
   // Depois de escolher, a lista fecha e mostra só o item escolhido (com "Trocar item"): o formulário fica curto.
   const [picking, setPicking] = useState(!preselected);
@@ -64,16 +66,18 @@ export function RequestEquipmentField({ options, selected = "" }: { options: Req
         {search ? `${shown.length} ${shown.length === 1 ? "item encontrado" : "itens encontrados"}` : `${options.length} ${options.length === 1 ? "item" : "itens"} no catálogo`}
       </p>}
       {shown.length ? <div className={picking ? "request-item-list" : "request-item-list chosen"} ref={list}>
-        {shown.map((option) => <label key={option.id} className="request-item-option"
+        {shown.map((option) => <label key={option.id} className={option.expired ? "request-item-option is-expired" : "request-item-option"}
           // Toque ou clique escolhe e fecha a lista. Pelo teclado (setas), só marca: a lista continua aberta.
-          onClick={(event) => { if (picking && event.detail > 0) { setChoice(option.id); setPicking(false); } }}>
-          <input type="radio" name="equipment" value={option.id} checked={choice === option.id} onChange={() => setChoice(option.id)} required />
+          onClick={(event) => { if (picking && !option.expired && event.detail > 0) { setChoice(option.id); setPicking(false); } }}>
+          <input type="radio" name="equipment" value={option.id} checked={choice === option.id} onChange={() => setChoice(option.id)}
+            disabled={option.expired} required />
           <span className="request-item-thumb">{option.photo ? <img src={option.photo} alt="" loading="lazy" /> : <Icon name="shield" />}</span>
           <span className="request-item-text">
             <strong>{option.name}</strong>
             <span>{option.certificate ? <>CA <b>{option.certificate}</b>{option.validUntil && <> · válido até {option.validUntil}</>}</> : "Sem CA"}
               {option.expired && <> <span className="badge deadline-danger">CA vencido</span></>}</span>
-            {option.maker && <span className="request-item-maker">{option.maker}</span>}
+            {option.expired ? <span className="request-item-blocked">Não pode ser pedido. Avise o responsável pelos EPIs.</span> :
+              option.maker && <span className="request-item-maker">{option.maker}</span>}
           </span>
         </label>)}
       </div> : <p className="request-item-empty">Nenhum item encontrado. Tente outra palavra ou o número do CA.</p>}

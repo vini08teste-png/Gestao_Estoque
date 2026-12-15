@@ -308,6 +308,16 @@ button:disabled { cursor: wait; opacity: .68; }
 .request-item-text b { font-weight: 700; }
 .request-item-text .badge { margin-left: 4px; vertical-align: 1px; }
 .request-item-maker { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* CA vencido: cartão apagado e sem escolha (no pedido e no catálogo). */
+.request-item-option.is-expired { cursor: not-allowed; background: var(--subtle); }
+.request-item-option.is-expired:hover { border-color: transparent; }
+.request-item-option.is-expired .request-item-thumb { opacity: .45; filter: grayscale(1); }
+.request-item-option.is-expired strong, .request-item-option.is-expired .request-item-text > span:first-of-type { color: var(--muted); }
+.request-item-blocked, .showcase-blocked { color: var(--critical); font-size: .8125rem; font-weight: 600; }
+.showcase-card.is-expired .showcase-photo { opacity: .45; filter: grayscale(1); }
+.showcase-card.is-expired { background: var(--subtle); }
+.showcase-card.is-expired .showcase-body h2, .showcase-card.is-expired .showcase-body p:not(.showcase-blocked) { color: var(--muted); }
+.showcase-card.is-expired .showcase-blocked { margin-top: auto; }
 /* Item escolhido: a lista fecha e fica só o cartão dele, com "Trocar item". */
 .request-item-list.chosen { max-height: none; overflow: visible; padding: 0; border: 0; background: none; }
 .request-item-change { justify-self: start; }
@@ -595,6 +605,7 @@ tbody tr + tr { border-top: 1px solid var(--line); }
 .feedback.error { background: var(--critical-bg); color: var(--critical); }
 .feedback.success { background: var(--success-bg); color: var(--success); }
 .feedback.info { background: var(--info-bg); color: var(--info); }
+.feedback.warning { background: var(--warning-bg); color: var(--warning); }
 .operation-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .row-operational-actions { align-items: center; }
 .operation-editor, .operation-feedback { margin-bottom: 16px; }

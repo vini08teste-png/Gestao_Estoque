@@ -68,7 +68,7 @@ function CaPriority({ rows, today, thresholds, href }: { rows: Deadline[]; today
         {soon > 0 && <span className="badge deadline-warning">{soon} {soon === 1 ? "vence" : "vencem"} em até {thresholds[0]} dias</span>}
       </div>
     </div>
-    <Link className="button" href={href} aria-label="Ver EPIs com CA vencido ou perto de vencer">Ver itens</Link>
+    <Link className="button" href={href} aria-label="Ver itens com CA vencido ou perto de vencer">Ver itens</Link>
   </section>;
 }
 

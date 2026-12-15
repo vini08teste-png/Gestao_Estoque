@@ -7,7 +7,7 @@ import { contractNumberLabel, stockContractLabel } from "@/lib/organization";
 
 type Person = { id: string; name: string; unitId: string; contractId: string | null; unit: { name: string }; contractLinks: { warehouseId: string }[] };
 type Warehouse = { id: string; name: string; contractNumber: string | null; unitId: string };
-type Item = { id: string; name: string; certificate?: string | null };
+type Item = { id: string; name: string; certificate?: string | null; caExpiredOn?: string | null };
 type StockOption = { warehouseId: string; item: Item; quantity: number };
 
 export function DeliveryFields({ companyId, people, warehouses, stocks, items, today, request, paper, employeeId, requireLinkedContract }: {
@@ -17,7 +17,7 @@ export function DeliveryFields({ companyId, people, warehouses, stocks, items, t
   stocks: StockOption[];
   items: Item[];
   today: string;
-  request?: { name: string; equipment: string; quantity: number; unitId: string; minDate: string;
+  request?: { name: string; equipment: string; caExpiredOn?: string | null; quantity: number; unitId: string; minDate: string;
     itemReturn?: { equipment: string; earliest: string; recordedDate?: string; exception?: string; reusable?: boolean } };
   paper: boolean;
   employeeId: string;
@@ -47,6 +47,11 @@ export function DeliveryFields({ companyId, people, warehouses, stocks, items, t
   const itemOptions = warehouseStock.map(({ item }) => item);
   const itemId = selectedItem || (itemOptions.length === 1 ? itemOptions[0].id : "");
   const quantityAvailable = warehouseStock.find(({ item }) => item.id === itemId)?.quantity;
+  // CA vencido: a entrega é permitida (estoque comprado enquanto o CA valia), mas com aviso.
+  const caExpiredOn = request ? request.caExpiredOn : warehouseStock.find(({ item }) => item.id === itemId)?.item.caExpiredOn;
+  const caWarning = caExpiredOn && <p className="feedback warning" role="note">
+    <strong>CA vencido em {caExpiredOn}.</strong> Só entregue unidades compradas enquanto o CA estava válido; se não for o caso, entregue outro modelo com CA válido.
+  </p>;
   const emptyWarehouse = Boolean(warehouse && !request && !warehouseStock.length);
 
   return <>
@@ -89,6 +94,7 @@ export function DeliveryFields({ companyId, people, warehouses, stocks, items, t
       </select>
       {quantityAvailable !== undefined && <small id={itemFieldId + "-help"}>Saldo disponível neste contrato: {quantityAvailable} un.</small>}
     </div>}
+    {!paper && caWarning}
     <div className="form-grid">
       {!request && <label className="field">Quantidade<input name="quantity" type="number" min={1}
         max={Math.min(quantityAvailable ?? 1_000_000, 1_000_000)} defaultValue={1} required /></label>}

@@ -13,7 +13,7 @@ import { db } from "@/lib/db";
 import { canCloseContract, canTransferStock, contractPending, operatingContracts } from "@/lib/contract-operations";
 import { contractStockWhere, employeeContractsWhere, employeesWhere, managedContracts, unitsWhere } from "@/lib/directory";
 import { canCloseReceipt, canEditEquipment, canSetContractMinimum, canSetStockMinimum, deliveryCorrectionFields, handlesStock, hasPersonalEquipment, operationalDeliveryWhere, ownEmployeeId, requestWhere } from "@/lib/equipment-access";
-import { brazilDay, jobTitleKey, receiptClosureReasons, remainingItemQuantity, replacementReason, retirementLabels, todayInBrazil } from "@/lib/equipment";
+import { brazilDay, caExpired, caExpiredMessage, jobTitleKey, receiptClosureReasons, remainingItemQuantity, replacementReason, retirementLabels, todayInBrazil } from "@/lib/equipment";
 import { closedContractReturn, deliveryOriginLot } from "@/lib/delivery-returns";
 import { isTreatmentGroup, treatmentGroups, treatmentToken, treatmentWhere } from "@/lib/request-treatment";
 import { text, type FormResult } from "@/lib/forms";
@@ -425,7 +425,7 @@ async function ownedDeliveryForUsage(tx: Prisma.TransactionClient, scope: Access
   const delivery = await tx.delivery.findUnique({
     where: { companyId_id: { companyId, id: deliveryId }, employeeId, voidedAt: null },
     select: {
-      equipmentId: true, warehouseId: true, historicalContractId: true, contractNumber: true, equipment: { select: { name: true, active: true } },
+      equipmentId: true, warehouseId: true, historicalContractId: true, contractNumber: true, equipment: { select: { name: true, active: true, caExpiresAt: true } },
       quantity: true, returnedQuantity: true, replacedWithoutReturn: true, conferenceMissing: true,
       receipt: { select: { deliveryId: true } }, retirement: { select: { deliveryId: true } },
     },
@@ -465,11 +465,14 @@ async function submitRequest(companyId: string, id: string, data: FormData, repl
       where: { companyId, replacementForId, status: { in: ["WAITING_CATALOG", "PENDING_APPROVAL", "WAITING_DELIVERY"] } },
       select: { id: true },
     })) return invalid("Já existe uma solicitação de troca em aberto para essa entrega.");
-    const selected = source ? (source.equipment.active ? source.equipmentId : "__other") : field(data, "equipment", "Item");
+    // Troca de item com CA vencido: o pedido vai como "item a identificar", para o responsável escolher um modelo com CA válido.
+    const selected = source ? (source.equipment.active && !caExpired(source.equipment) ? source.equipmentId : "__other") : field(data, "equipment", "Item");
     const equipmentId = selected === "__other" ? null : selected;
     const requestedItem = equipmentId ? null : source?.equipment.name ?? field(data, "requestedItem", "Descrição do item", 160);
-    if (equipmentId && !await tx.equipment.findUnique({ where: { companyId_id: { companyId, id: equipmentId }, active: true } })) {
-      return invalid("Selecione um item ativo desta empresa.");
+    if (equipmentId) {
+      const item = await tx.equipment.findUnique({ where: { companyId_id: { companyId, id: equipmentId }, active: true }, select: { caExpiresAt: true } });
+      if (!item) return invalid("Selecione um item ativo desta empresa.");
+      if (caExpired(item)) return invalid(caExpiredMessage);
     }
     const contracts = await tx.warehouse.findMany({ where: { companyId, ...employeeContractsWhere(employee), active: true,
       unit: { active: true } }, select: { id: true, unitId: true } });

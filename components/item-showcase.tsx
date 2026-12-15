@@ -4,7 +4,7 @@ import { Icon } from "@/components/icon";
 import { PageHeading } from "@/components/ui/page-heading";
 import type { AccessScope } from "@/lib/auth";
 import { db } from "@/lib/db";
-import { formatDay, inputDay, itemPhotoUrl, todayInBrazil } from "@/lib/equipment";
+import { caExpired, formatDay, inputDay, itemPhotoUrl, todayInBrazil } from "@/lib/equipment";
 import { measureUnitLabel } from "@/lib/measure-units";
 import { itemShowcaseTitle } from "@/lib/organization";
 
@@ -35,9 +35,9 @@ export async function ItemShowcase({ scope, query }: { scope: AccessScope; query
     {items.length ? <ul className="showcase-grid">
       {items.map((item) => {
         const photo = itemPhotoUrl(companyId, item);
-        const expired = item.caExpiresAt ? item.caExpiresAt < today : false;
+        const expired = caExpired(item, today);
         return <li key={item.id}>
-          <article className="panel showcase-card" aria-labelledby={`item-${item.id}`}>
+          <article className={expired ? "panel showcase-card is-expired" : "panel showcase-card"} aria-labelledby={`item-${item.id}`}>
             <div className="showcase-photo">
               {photo ? <a href={photo} target="_blank" rel="noopener" aria-label={`Abrir a foto de ${item.name}`}>
                 <img src={photo} alt={`Foto de ${item.name}`} loading="lazy" />
@@ -50,8 +50,10 @@ export async function ItemShowcase({ scope, query }: { scope: AccessScope; query
                 <time dateTime={inputDay(item.caExpiresAt)}>{formatDay(item.caExpiresAt)}</time></>}</> : "Sem CA"}
                 {expired && <> <span className="badge deadline-danger">CA vencido</span></>}</p>
               {item.makerModel && <p className="showcase-meta showcase-maker" title={item.makerModel}>{item.makerModel}</p>}
-              <Link className="button" href={`${base}/minhas-solicitacoes?edit=novo&item=${encodeURIComponent(item.id)}`}
-                aria-label={`Solicitar ${item.name}`}>Solicitar</Link>
+              {/* Item com CA vencido não pode ser pedido (o pedido também recusa no servidor). */}
+              {expired ? <p className="showcase-blocked">Não pode ser pedido. Avise o responsável pelos EPIs.</p> :
+                <Link className="button" href={`${base}/minhas-solicitacoes?edit=novo&item=${encodeURIComponent(item.id)}`}
+                  aria-label={`Solicitar ${item.name}`}>Solicitar</Link>}
             </div>
           </article>
         </li>;

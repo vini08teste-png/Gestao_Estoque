@@ -49,6 +49,12 @@ const brazilFormat = new Intl.DateTimeFormat("fr-CA", {
 });
 export const brazilDay = (date: Date) => new Date(brazilFormat.format(date) + "T00:00:00Z");
 export const todayInBrazil = () => brazilDay(new Date());
+/**
+ * CA vencido: a validade do CA já passou (uniforme não tem CA). O colaborador não pode pedir o item;
+ * na entrega só há aviso, porque o estoque comprado enquanto o CA valia ainda pode ser entregue.
+ */
+export const caExpired = (item: { caExpiresAt: Date | null }, today: Date = todayInBrazil()) => Boolean(item.caExpiresAt && item.caExpiresAt < today);
+export const caExpiredMessage = "Este item está com o CA vencido e não pode ser pedido. Avise o responsável pelos EPIs.";
 
 export function plusDays(date: Date, days: number) {
   const result = new Date(date);
