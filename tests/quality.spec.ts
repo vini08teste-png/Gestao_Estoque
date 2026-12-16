@@ -501,13 +501,7 @@ test("colaborador retira item vencido de uso e justifica a troca sem apagar a en
   await expect(cards).toHaveCount(1);
   const retiredCard = page.locator(".personal-retired-card").filter({ hasText: label });
   const retirementUrl = `/fotos-de-retirada/tsa/${selected!.replace(/^entrega-/, "")}`;
-  // A foto abre num painel na própria página: não há link para o arquivo.
-  await expect(retiredCard.getByRole("link", { name: "Ver foto da retirada" })).toHaveCount(0);
-  await retiredCard.getByText("Ver foto da retirada").click();
-  const retiredImage = retiredCard.getByRole("img", { name: "Foto do item retirado de uso" });
-  await expect(retiredImage).toHaveAttribute("src", retirementUrl);
-  await expect.poll(() => retiredImage.evaluate((element: HTMLImageElement) => element.naturalWidth)).toBeGreaterThan(0);
-  await expect(retiredImage.locator("xpath=ancestor::a")).toHaveCount(0);
+  await expect(retiredCard.getByRole("link", { name: "Ver foto da retirada" })).toHaveAttribute("href", retirementUrl);
   expect(await (await page.request.get(retirementUrl)).body()).toEqual(retirementPhoto);
   await retiredCard.getByRole("button", { name: "Solicitar troca", exact: true }).click();
   await retiredCard.getByLabel("Justificativa da troca").fill("Preciso repor o item retirado por vencimento.");
@@ -574,10 +568,9 @@ test("troca aceita só foto e restringe a visualização ao solicitante e à equ
   expect(replacement.reason).toBe("");
   const url = `/fotos-de-troca/tsa/${replacement.id}`;
   const openPhoto = async () => {
-    const request = page.getByRole("article").filter({ has: page.locator(`img[src="${url}"]`) });
+    const request = page.getByRole("article").filter({ has: page.locator(`a[href="${url}"]`) });
     await request.getByText("Ver detalhes").click();
-    // A foto aparece na própria página e não é link para o arquivo.
-    await expect(request.locator(`a[href="${url}"]`)).toHaveCount(0);
+    await expect(request.getByRole("link", { name: "Ver foto em tamanho original" })).toHaveAttribute("href", url);
     const image = request.getByRole("img", { name: "Foto enviada como justificativa da troca" });
     await expect.poll(() => image.evaluate((element: HTMLImageElement) => element.naturalWidth)).toBeGreaterThan(0);
   };

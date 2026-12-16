@@ -633,7 +633,8 @@ export async function Requests({ scope, edit, status, sent, queue = "", personal
           {row.returnException && <p>Troca sem devolução. {row.returnException}</p>}
           {row.reason && <p>{row.reason}</p>}
           {photoUrl && <div className="replacement-photo">
-            <img src={photoUrl} alt="Foto enviada como justificativa da troca" loading="lazy" draggable={false} />
+            <img src={photoUrl} alt="Foto enviada como justificativa da troca" loading="lazy" />
+            <a className="text-action" href={photoUrl} target="_blank" rel="noopener">Ver foto em tamanho original</a>
           </div>}
           {row.decisionNote && <p><strong>Justificativa:</strong> {row.decisionNote}</p>}
           {row.requestedItem && <p><strong>Item informado:</strong> {row.requestedItem}</p>}
@@ -899,13 +900,7 @@ export async function Deliveries({ scope, create, requestId, registered, paper =
       item={row.equipment.name} quantity={remainingItemQuantity(row)} contracts={replacementContracts} selected={replacementContract(row)} />;
   const term = own ? await activeReceiptTerm(db, companyId) : null;
   const personalSummary = own ? await personalEquipmentSummary(scope) : null;
-  // A foto abre aqui mesmo, num painel; não há link para o endereço do arquivo.
-  const retirementPhoto = (deliveryId: string) => <details className="record-details retirement-photo">
-    <summary>Ver foto da retirada</summary>
-    <div className="replacement-photo">
-      <img src={`/fotos-de-retirada/${companyId}/${encodeURIComponent(deliveryId)}`} alt="Foto do item retirado de uso" loading="lazy" draggable={false} />
-    </div>
-  </details>;
+  const retirementPhotoUrl = (deliveryId: string) => `/fotos-de-retirada/${companyId}/${encodeURIComponent(deliveryId)}`;
   const receiptCell = (row: (typeof rows)[number], canConfirm: boolean) => {
     if (row.receiptClosureReason) return <span className="badge">{administrativelyClosedReceipt}</span>;
     if (row.receipt) return <div className="receipt-status">
@@ -1040,7 +1035,7 @@ export async function Deliveries({ scope, create, requestId, registered, paper =
           {outOfUse.map((row) => <article className="panel personal-equipment-card personal-retired-card" key={row.id}>
             <h3>{row.equipment.name}</h3>
             <p>CA {caText(row.equipment.certificate)} · {retirementLabels[row.retirement!.reason]} · {dateTimeInBrazil.format(row.retirement!.retiredAt)}</p>
-            {row.retirement!.photo && retirementPhoto(row.id)}
+            {row.retirement!.photo && <p><a className="text-action" href={retirementPhotoUrl(row.id)} target="_blank" rel="noopener">Ver foto da retirada</a></p>}
             {replacement(row)}
           </article>)}
         </div>
@@ -1057,8 +1052,8 @@ export async function Deliveries({ scope, create, requestId, registered, paper =
             <><br /><small className="self-registered">Registrada pelo próprio destinatário</small></>}</>]),
         <>{receiptCell(row, own && !pendingIds.has(row.id))}
           {/* Retirada de uso pelo colaborador: motivo, data e foto (se houver) para a gestão. */}
-          {!own && row.retirement && <><p className="retirement-info"><small>Retirado de uso · {retirementLabels[row.retirement.reason]} · {dateTimeInBrazil.format(row.retirement.retiredAt)}</small></p>
-            {row.retirement.photo && retirementPhoto(row.id)}</>}
+          {!own && row.retirement && <p className="retirement-info"><small>Retirado de uso · {retirementLabels[row.retirement.reason]} · {dateTimeInBrazil.format(row.retirement.retiredAt)}</small>
+            {row.retirement.photo && <><br /><a className="text-action" href={retirementPhotoUrl(row.id)} target="_blank" rel="noopener">Ver foto da retirada</a></>}</p>}
           {!own && canCloseReceipt(scope) && !row.employee.active && !row.receipt && !row.receiptClosureReason && row.warehouseId && !row.retirement && remainingItemQuantity(row) > 0 &&
             <details className="record-details"><summary>Encerrar recebimento</summary>
               <ActionForm action={closeUnconfirmedReceipt.bind(null, companyId, row.id)} label="Encerrar administrativamente" destructive>

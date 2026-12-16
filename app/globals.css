@@ -342,9 +342,8 @@ button:disabled { cursor: wait; opacity: .68; }
 .replacement-photo button { cursor: pointer; }
 .photo-capture { position: relative; }
 .retirement-info { margin: 6px 0 0; }
-.retirement-photo { margin-top: 6px; }
-/* Fotos só para ver: sem arrastar e sem o menu de "abrir imagem" do toque longo no celular. */
-.showcase-photo img, .replacement-photo img { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+/* Foto do catálogo só para ver: sem arrastar e sem o menu de "abrir imagem" do toque longo no celular. */
+.showcase-photo img { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 .photo-capture-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .photo-capture-actions .button { display: inline-flex; align-items: center; gap: 6px; }
 .photo-camera-button { justify-content: center; min-width: 44px; min-height: 44px; padding-inline: 10px; }
