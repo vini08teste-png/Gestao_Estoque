@@ -39,9 +39,9 @@ export async function ItemShowcase({ scope, query }: { scope: AccessScope; query
         return <li key={item.id}>
           <article className={expired ? "panel showcase-card is-expired" : "panel showcase-card"} aria-labelledby={`item-${item.id}`}>
             <div className="showcase-photo">
-              {photo ? <a href={photo} target="_blank" rel="noopener" aria-label={`Abrir a foto de ${item.name}`}>
-                <img src={photo} alt={`Foto de ${item.name}`} loading="lazy" />
-              </a> : <span className="showcase-no-photo"><Icon name="shield" /><span>Sem foto</span></span>}
+              {/* A foto não é link: clicar nela não abre o endereço do arquivo. */}
+              {photo ? <img src={photo} alt={`Foto de ${item.name}`} loading="lazy" draggable={false} /> :
+                <span className="showcase-no-photo"><Icon name="shield" /><span>Sem foto</span></span>}
             </div>
             <div className="showcase-body">
               <h2 id={`item-${item.id}`}>{item.name}</h2>

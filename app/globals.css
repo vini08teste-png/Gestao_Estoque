@@ -342,6 +342,9 @@ button:disabled { cursor: wait; opacity: .68; }
 .replacement-photo button { cursor: pointer; }
 .photo-capture { position: relative; }
 .retirement-info { margin: 6px 0 0; }
+.retirement-photo { margin-top: 6px; }
+/* Fotos só para ver: sem arrastar e sem o menu de "abrir imagem" do toque longo no celular. */
+.showcase-photo img, .replacement-photo img { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 .photo-capture-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .photo-capture-actions .button { display: inline-flex; align-items: center; gap: 6px; }
 .photo-camera-button { justify-content: center; min-width: 44px; min-height: 44px; padding-inline: 10px; }
@@ -374,7 +377,6 @@ button:disabled { cursor: wait; opacity: .68; }
 .showcase-card { display: flex; flex-direction: column; width: 100%; overflow: hidden; }
 /* Quadro da foto com tamanho fixo: a foto (alta, larga ou quadrada) se ajusta dentro dele sem esticar o cartão. */
 .showcase-photo { position: relative; flex: none; display: grid; place-items: center; aspect-ratio: 4 / 3; overflow: hidden; background: #fff; border-bottom: 1px solid var(--line); }
-.showcase-photo a { position: absolute; inset: 0; display: block; }
 .showcase-photo img { position: absolute; inset: 0; box-sizing: border-box; width: 100%; height: 100%; padding: 10px; object-fit: contain; }
 .showcase-no-photo { display: grid; justify-items: center; gap: 4px; color: var(--muted); font-size: .8125rem; }
 .showcase-no-photo .app-icon { font-size: 32px; color: var(--brand); opacity: .5; }

@@ -121,6 +121,10 @@ test("catálogo de itens: só o colaborador vê, com foto, busca e pedido já co
     const card = page.getByRole("article", { name: item.name });
     await expect(card).toHaveCount(1);
     await expect(card.getByRole("img", { name: `Foto de ${item.name}` })).toHaveAttribute("src", new RegExp(`/fotos-de-itens/tsa/${item.id}\\?v=`));
+    // A foto do catálogo não é link: o único link do cartão é "Solicitar".
+    await expect(card.locator(".showcase-photo a")).toHaveCount(0);
+    await card.getByRole("img", { name: `Foto de ${item.name}` }).click();
+    await expect(page).toHaveURL(/\/tsa\/catalogo\?q=/);
     await card.getByRole("link", { name: `Solicitar ${item.name}` }).click();
     await expect(page).toHaveURL(/minhas-solicitacoes\?edit=novo&item=/);
     // O item vem escolhido e a lista fechada; "Trocar item" reabre a lista, que mostra CA e validade e busca pelo CA.
