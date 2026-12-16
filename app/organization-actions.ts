@@ -182,6 +182,7 @@ export async function saveEmployee(companyId: string, id: string | null, _: Form
     let contractsAfter = new Set([...(contractId ? [contractId] : []), ...(previous?.contractLinks.map(({ warehouseId }) => warehouseId) ?? [])]);
     const person = id ? await tx.employee.update({ where: { companyId_id: { companyId, id } }, data: { ...values, supervisorId: null } }) :
       await tx.employee.create({ data: { companyId, ...values } });
+    if (!id) await organizationEvent(tx, companyId, actor, person.id, "EMPLOYEE_CREATED", { registration: values.registration, name: values.name });
     if (previous && (previous.unitId !== unitId || previous.contractId !== contractId)) {
       await organizationEvent(tx, companyId, actor, person.id, "EMPLOYEE_LOCATION_CHANGED", {
         before: { unitId: previous.unitId, contractId: previous.contractId }, after: { unitId, contractId },

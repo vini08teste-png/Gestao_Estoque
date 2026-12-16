@@ -51,6 +51,14 @@ export const reportingUnits = (scope: AccessScope) => db.unit.findMany({
   select: { id: true, name: true },
 });
 
+/** Contratos (com número) que a pessoa pode ver, para o filtro dos relatórios. */
+export const reportingContracts = (scope: AccessScope) => db.warehouse.findMany({
+  where: { companyId: scope.companyId, ...contractStockWhere(scope), unit: unitsWhere(scope), contractNumber: { not: null } },
+  select: { id: true, contractNumber: true, unitId: true, active: true, unit: { select: { name: true } } },
+  orderBy: [{ contractNumber: "asc" }, { id: "asc" }],
+});
+type ReportContract = { id: string; contractNumber: string | null; unitId: string };
+
 export const reportingEmployees = (scope: AccessScope) => db.employee.findMany({
   where: employeesWhere(scope),
   select: { id: true, name: true, registration: true, jobTitle: true, unitId: true, unit: { select: { name: true } } },
@@ -75,15 +83,28 @@ function parseDate(raw: Query[string]) {
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === raw ? date : undefined;
 }
 
-export function reportFilters(query: Query, units: { id: string }[]) {
+export function reportFilters(query: Query, units: { id: string }[], contracts: ReportContract[] = []) {
   const unit = typeof query.unidade === "string" ? query.unidade : "";
+  const contractId = typeof query.contrato === "string" ? query.contrato : "";
+  const chosen = contracts.find(({ id }) => id === contractId);
+  const contract = chosen ? { id: chosen.id, number: chosen.contractNumber ?? "" } : undefined;
   const begin = parseDate(query.inicio);
   const end = parseDate(query.fim);
   let error: string | undefined;
   if (unit && !units.some(({ id }) => id === unit)) error = "A unidade não está disponível no seu escopo.";
+  else if (contractId && !chosen) error = "O contrato não está disponível no seu escopo.";
+  else if (chosen && unit && chosen.unitId !== unit) error = "O contrato escolhido não pertence à unidade selecionada.";
   else if ((query.inicio && !begin) || (query.fim && !end)) error = "Informe datas válidas.";
   else if (begin && end && begin > end) error = "A data inicial deve ser anterior ou igual à data final.";
-  return { unit, begin, end, error };
+  return { unit, contract, begin, end, error };
+}
+
+/** Entregas de um contrato: pelo estoque do contrato, pelo contrato do registro anterior ou, sem vínculo, pelo número informado. */
+function contractDeliveryWhere({ id, number }: { id: string; number: string }): Prisma.DeliveryWhereInput {
+  return { OR: [
+    { warehouseId: id }, { historicalContractId: id },
+    ...(number ? [{ warehouseId: null, historicalContractId: null, contractNumber: number }] : []),
+  ] };
 }
 
 type Filters = ReturnType<typeof reportFilters>;
@@ -113,22 +134,24 @@ export function unitRequestWhere(scope: AccessScope, unit = "", personal = false
 }
 
 export async function listDeadlines(scope: AccessScope, {
-  unit = "", kind, cutoff = plusDays(todayInBrazil(), scope.company.alertDays.at(-1) ?? 30),
-}: { unit?: string; kind?: AlertKind; cutoff?: Date } = {}): Promise<Deadline[]> {
+  unit = "", contract = "", kind, cutoff = plusDays(todayInBrazil(), scope.company.alertDays.at(-1) ?? 30),
+}: { unit?: string; contract?: string; kind?: AlertKind; cutoff?: Date } = {}): Promise<Deadline[]> {
   const companyId = scope.companyId;
   if (!canViewReports(scope)) return [];
   const need = (type: AlertKind) => !kind || kind === type;
   const location = { ...unitsWhere(scope), ...(unit && { AND: [{ id: unit }] }) };
+  // O filtro de contrato entra em AND para não substituir a restrição de contratos do R.O.
+  const place: Prisma.WarehouseWhereInput = { ...contractStockWhere(scope), unit: location, ...(contract && { AND: [{ id: contract }] }) };
   const [certificates, lots] = await Promise.all([
     need("ca") ? db.equipment.findMany({
       where: {
         companyId, category: "EPI", active: true, caExpiresAt: { lte: cutoff },
-        ...((unit || !scope.allUnits) && { lots: { some: { stocks: { some: { warehouse: { ...contractStockWhere(scope), unit: location } } } } } }),
+        ...((unit || contract || !scope.allUnits) && { lots: { some: { stocks: { some: { warehouse: place } } } } }),
       },
       select: { id: true, name: true, certificate: true, caExpiresAt: true },
     }) : [],
     need("lote") ? db.stock.findMany({
-      where: { companyId, quantity: { gt: 0 }, warehouse: { ...contractStockWhere(scope), unit: location }, lot: { expiresAt: { lte: cutoff }, equipment: { active: true } } },
+      where: { companyId, quantity: { gt: 0 }, warehouse: place, lot: { expiresAt: { lte: cutoff }, equipment: { active: true } } },
       select: {
         warehouseId: true, lotId: true,
         warehouse: { select: { contractNumber: true, unit: { select: { name: true } } } },
@@ -156,6 +179,7 @@ async function deliveredItems(scope: AccessScope, filters: Filters, kind: Report
     where: { AND: [
       kind === "pendencias" ? await pendingReceiptWhere(deliveryScope) : deliveryScope,
       ...(kind === individualReport ? [{ employeeId, equipment: { category: "EPI" as const } }] : []),
+      ...(filters.contract ? [contractDeliveryWhere(filters.contract)] : []),
     ] },
     select: {
       id: true, deliveredAt: true, quantity: true, returnedQuantity: true, contractNumber: true,
@@ -202,12 +226,12 @@ export async function individualReportRows(scope: AccessScope, filters: Filters,
 }
 
 export async function reportRows(scope: AccessScope, kind: ReportKind, filters: Filters): Promise<Table> {
-  const { unit, begin, end } = filters;
+  const { unit, contract, begin, end } = filters;
   const company = scope.company.name;
   const inPeriod = (date: Date) => (!begin || date >= begin) && (!end || date <= end);
 
   if (kind === "vencimentos") {
-    const rows = await listDeadlines(scope, { unit, cutoff: end });
+    const rows = await listDeadlines(scope, { unit, contract: contract?.id, cutoff: end });
     const today = todayInBrazil();
     return {
       columns: ["Empresa", "Tipo de alerta", "Item", "CA", "Contrato", "Unidade", "Prazo", "Situação"],
@@ -230,7 +254,7 @@ export async function reportRows(scope: AccessScope, kind: ReportKind, filters: 
   };
 
   const requests = await db.equipmentRequest.findMany({
-    where: { ...unitRequestWhere(scope, unit), status: { in: [...openRequestStatuses()] } },
+    where: { ...unitRequestWhere(scope, unit), ...(contract && { contractId: contract.id }), status: { in: [...openRequestStatuses()] } },
     select: { openedAt: true, requestedItem: true, status: true, quantity: true,
       unit: { select: { name: true } }, employee: { select: { name: true, registration: true } }, equipment: { select: { name: true, certificate: true } } },
     orderBy: [{ openedAt: "desc" }, { id: "desc" }],

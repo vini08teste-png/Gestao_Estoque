@@ -2,8 +2,8 @@ import "server-only";
 import type { Prisma } from "@/generated/prisma/client";
 import { canAdminister, type AccessScope } from "./auth";
 
-export const canAddEmployees = (scope: AccessScope) =>
-  canAdminister(scope) || scope.role === "MANAGER" || (scope.employee?.active === true && managedContracts(scope).length > 0);
+// Só o administrador cria colaborador (gestor e R.O. não criam).
+export const canAddEmployees = (scope: AccessScope) => canAdminister(scope);
 
 export const canGrantSupervisorAccess = (scope: AccessScope) => scope.role === "MANAGER" || canAdminister(scope);
 

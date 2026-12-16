@@ -129,7 +129,7 @@ async function resolveEquipment(tx: Prisma.TransactionClient, companyId: string,
 }
 
 export async function saveEquipment(companyId: string, id: string | null, _: FormResult, data: FormData) {
-  const result = await mutate(companyId, id ? canEditEquipment : handlesStock, async (tx) => {
+  const result = await mutate(companyId, id ? canEditEquipment : handlesStock, async (tx, _, actorId) => {
     const values = { ...equipmentValues(data), active: data.get("active") === "on" };
     // Foto do item (tirada no celular, arquivo ou imagem colada do Google), já reduzida no navegador.
     const photo = await readAttachment(data, "itemPhoto");
@@ -138,6 +138,9 @@ export async function saveEquipment(companyId: string, id: string | null, _: For
     const key = { companyId_equipmentId: { companyId, equipmentId } };
     if (photo) await tx.equipmentPhoto.upsert({ where: key, create: { companyId, equipmentId, ...photo.data }, update: photo.data });
     else if (id && data.get("removePhoto") === "on") await tx.equipmentPhoto.deleteMany({ where: { companyId, equipmentId } });
+    // Auditoria: quem cadastrou ou alterou o item.
+    await tx.equipmentEvent.create({ data: { companyId, actorId, subjectId: equipmentId, kind: id ? "EQUIPMENT_UPDATED" : "EQUIPMENT_CREATED",
+      note: JSON.stringify({ name: values.name, certificate: values.certificate, active: values.active }) } });
   });
   return finishSave(result, data, `/${companyId}/epis`);
 }

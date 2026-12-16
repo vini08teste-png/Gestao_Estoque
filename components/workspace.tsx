@@ -31,6 +31,7 @@ export const sections = {
   relatorios: "Relatórios",
   "regras-aprovacao": "Regras de aprovação",
   "itens-esperados": "Itens esperados",
+  auditoria: "Auditoria",
 };
 
 export type Section = keyof typeof sections;
@@ -54,6 +55,7 @@ const sectionIcons: Record<Section, string> = {
   relatorios: "receipt_long",
   "regras-aprovacao": "rule",
   "itens-esperados": "list_alt",
+  auditoria: "history",
 };
 
 type MenuItem = Section;
@@ -78,7 +80,8 @@ export async function Workspace({ scope, companies, section, unitId, contractId,
     { heading: "Minha área", items: personal ? ["meus-epis", ...(employee ? ["minhas-solicitacoes", "catalogo", "colaboradores"] as const : [])] : [] },
     { heading: "Operação", items: employee ? [] : ["solicitacoes", ...(stock ? ["estoque"] as const : []), "entregas", "alertas"] },
     { heading: "Organização", items: employee ? [] : ["colaboradores", "unidades", ...(stock ? ["contratos"] as const : [])] },
-    { heading: "Controle", items: reports ? ["relatorios"] : [] },
+    // Auditoria: só o administrador vê.
+    { heading: "Controle", items: [...(reports ? ["relatorios"] as const : []), ...(admin ? ["auditoria"] as const : [])] },
     { heading: "Configurações", collapsible: true, items: [
       ...(stock ? ["epis"] as const : []), ...(admin ? ["usuarios", "regras-aprovacao", "itens-esperados", "empresa"] as const : []),
     ] },
@@ -132,7 +135,7 @@ export async function Workspace({ scope, companies, section, unitId, contractId,
             </WorkspaceMobileMenu>}
             <div className="topbar-context">
               {admin && companies.length > 1 ? <CompanySelect companyId={company} companies={companies.map(({ id, name }) => ({ id, name }))}
-                section={section === "alertas" || section === "relatorios" ? section : undefined} /> :
+                section={section === "alertas" || section === "relatorios" || section === "auditoria" ? section : undefined} /> :
                 <strong className="company-context">{scope.company.name}</strong>}
               {location && <span className="scope-context">{location}</span>}
             </div>

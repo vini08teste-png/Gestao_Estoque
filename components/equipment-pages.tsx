@@ -42,7 +42,7 @@ import type { RequestStatus } from "@/generated/prisma/enums";
 
 const compactColumns = new Set(["Tipo", "CA", "Validade do CA", "Quantidade", "Data", "Data da entrega", "Registrado em", "Saldo", "Disponível", "Indisponível"]);
 
-function Records({ columns, rows, cardsOnMobile = false }: { columns: string[]; rows: [string, ...ReactNode[]][]; cardsOnMobile?: boolean }) {
+export function Records({ columns, rows, cardsOnMobile = false }: { columns: string[]; rows: [string, ...ReactNode[]][]; cardsOnMobile?: boolean }) {
   return <section className="panel">
     {rows.length ? <div className={`table-scroll${cardsOnMobile ? " records-mobile-cards" : ""}`} role="region" aria-label="Resultados" tabIndex={0}>
       <table role={cardsOnMobile ? "table" : undefined}>
@@ -889,7 +889,9 @@ export async function Deliveries({ scope, create, requestId, registered, paper =
   const current = itemsInUse(confirmedRows);
   const pending = itemsInUse(personalRows.filter((row) => row.warehouseId && !row.receipt && !row.receiptClosureReason));
   const pendingIds = new Set(pending.map((row) => row.id));
-  const outOfUse = personalRows.filter((row) => row.retirement);
+  // Retirados de uso: só os do contrato atual do colaborador (os de contratos antigos não aparecem).
+  const currentContractIds = new Set(personalContracts.map(({ id }) => id));
+  const outOfUse = personalRows.filter((row) => row.retirement && currentContractIds.has(row.warehouseId ?? row.historicalContractId ?? ""));
   const today = todayInBrazil();
   const replacementContracts = personalContracts.map((contract) => ({ id: contract.id, name: `${stockContractLabel(contract)} · ${contract.unit.name}` }));
   const replacementContract = (row: (typeof rows)[number]) =>

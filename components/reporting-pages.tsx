@@ -14,13 +14,13 @@ import { db } from "@/lib/db";
 import { contractStockWhere, employeesWhere, unitsWhere } from "@/lib/directory";
 import { handlesStock, ownEmployeeId, pendingReceiptWhere, personalDeliveryWhere } from "@/lib/equipment-access";
 import { caText, formatDay, inputDay, plusDays, todayInBrazil } from "@/lib/equipment";
-import { isCompany, personalEquipmentTitle, roles } from "@/lib/organization";
+import { contractNumberLabel, isCompany, personalEquipmentTitle, roles } from "@/lib/organization";
 import { defaultStockMinimum, minimumSourceLabels, requestStockAvailability, stockAlerts, stockBalances, stockDemand } from "@/lib/stock-availability";
 import { personalEquipmentSummary } from "@/lib/personal-equipment-summary";
 import {
   alertKind, alertLabels, canViewReports, deadlineStatus, listDeadlines, openRequestStatuses,
   individualReport, individualReportLabel, individualReportRows, reportFilters, reportKind, reportLabels, reportRows,
-  reportingEmployees, reportingUnits, unitDeliveryWhere, unitRequestWhere,
+  reportingContracts, reportingEmployees, reportingUnits, unitDeliveryWhere, unitRequestWhere,
   type Deadline, type Query,
 } from "@/lib/reporting";
 
@@ -30,6 +30,16 @@ function UnitSelect({ units, selected }: { units: { id: string; name: string }[]
   return <label className="field">Unidade<select name="unidade" defaultValue={selected}>
     <option value="">Todas as unidades autorizadas</option>
     {units.map((unit) => <option value={unit.id} key={unit.id}>{unit.name}</option>)}
+  </select></label>;
+}
+
+type ContractOption = { id: string; contractNumber: string | null; active: boolean; unit: { name: string } };
+
+function ContractSelect({ contracts, selected }: { contracts: ContractOption[]; selected: string }) {
+  return <label className="field">{contractNumberLabel}<select name="contrato" defaultValue={selected}>
+    <option value="">Todos os contratos</option>
+    {contracts.map((contract) => <option value={contract.id} key={contract.id}>
+      {contract.contractNumber} · {contract.unit.name}{contract.active ? "" : " (encerrado)"}</option>)}
   </select></label>;
 }
 
@@ -412,9 +422,11 @@ export async function Reports({ scope, query }: { scope: AccessScope; query: Que
   const requestHeaders = await headers();
   const host = requestHeaders.get("x-forwarded-host") ?? requestHeaders.get("host");
   const origin = host ? `${requestHeaders.get("x-forwarded-proto") ?? (host.startsWith("127.0.0.1") || host.startsWith("localhost") ? "http" : "https")}://${host}` : "";
-  const [units, employees] = await Promise.all([reportingUnits(scope), individual ? reportingEmployees(scope) : []]);
-  const filters = reportFilters(query, units);
-  const { unit, begin, end } = filters;
+  const [units, contracts, employees] = await Promise.all([reportingUnits(scope), reportingContracts(scope), individual ? reportingEmployees(scope) : []]);
+  const filters = reportFilters(query, units, contracts);
+  const { unit, contract, begin, end } = filters;
+  // Com uma unidade escolhida, a lista mostra só os contratos dela.
+  const contractOptions = contracts.filter((option) => !unit || option.unitId === unit);
   const selectedEmployee = typeof query.colaborador === "string" ? query.colaborador : "";
   const people = employees.filter((employee) => !unit || employee.unitId === unit);
   const employee = people.find(({ id }) => id === selectedEmployee);
@@ -422,7 +434,7 @@ export async function Reports({ scope, query }: { scope: AccessScope; query: Que
     "O colaborador não está disponível no seu escopo." : undefined);
   const base = `/${scope.companyId}/relatorios`;
   const download = `/exportar/${scope.companyId}` + params({
-    tipo: kind, unidade: unit, inicio: begin ? inputDay(begin) : "", fim: end ? inputDay(end) : "",
+    tipo: kind, unidade: unit, contrato: contract?.id ?? "", inicio: begin ? inputDay(begin) : "", fim: end ? inputDay(end) : "",
   });
   const data = error || individual ? null : await reportRows(scope, kind, filters);
   const sheet = !error && individual && employee ? await individualReportRows(scope, filters, employee.id) : null;
@@ -435,6 +447,7 @@ export async function Reports({ scope, query }: { scope: AccessScope; query: Que
       <ReportTypeSelect key={individual ? individualReport : kind} selected={individual ? individualReport : kind}
         options={[...Object.entries(reportLabels), [individualReport, individualReportLabel]]} individual={individualReport} />
       <UnitSelect units={units} selected={unit} />
+      <ContractSelect contracts={contractOptions} selected={contract?.id ?? ""} />
       <label className="field">Data inicial<input name="inicio" type="date" defaultValue={begin && inputDay(begin)} /></label>
       <label className="field">Data final<input name="fim" type="date" defaultValue={end && inputDay(end)} /></label>
       {individual && <label className="field">Colaborador<select key={employee?.id ?? unit} name="colaborador" defaultValue={employee?.id ?? ""}>

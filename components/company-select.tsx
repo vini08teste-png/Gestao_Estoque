@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 export function CompanySelect({ companyId, companies, section }: {
   companyId: string;
   companies: { id: string; name: string }[];
-  section?: "alertas" | "relatorios";
+  section?: "alertas" | "relatorios" | "auditoria";
 }) {
   const router = useRouter();
   return (

@@ -13,6 +13,7 @@ import { TeamOverview } from "@/components/team-overview";
 import { PageHeading as Heading } from "@/components/ui/page-heading";
 import { sections, Workspace, type Section } from "@/components/workspace";
 import { ItemShowcase } from "@/components/item-showcase";
+import { AuditLog } from "@/components/audit-page";
 import { canAdminister, requireScope, type AccessScope } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { canAddEmployees, canGrantSupervisorAccess, contractIdentity, contractStockWhere, employeeContractsWhere, employeeContractLinksSelect, employeeHasDependencies, employeeRemovalSelect, employeesWhere, managedContracts, unitsWhere } from "@/lib/directory";
@@ -494,6 +495,7 @@ export default async function CompanyPage({ params, searchParams }: {
     relatorios: <Reports scope={scope} query={search} />,
     "regras-aprovacao": <Rules scope={scope} />,
     "itens-esperados": <ExpectedItems scope={scope} />,
+    auditoria: <AuditLog scope={scope} query={search} />,
   };
   return <Workspace scope={scope} companies={companies} section={section} unitId={unitId} contractId={contractId}>{content[section]}</Workspace>;
 }

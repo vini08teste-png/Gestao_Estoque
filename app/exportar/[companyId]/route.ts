@@ -1,5 +1,5 @@
 import { loadViewer } from "@/lib/auth";
-import { canViewReports, encodeCsv, individualReport, reportFilters, reportKind, reportRows, reportingUnits, type Query } from "@/lib/reporting";
+import { canViewReports, encodeCsv, individualReport, reportFilters, reportKind, reportRows, reportingContracts, reportingUnits, type Query } from "@/lib/reporting";
 
 const noCache = { "Cache-Control": "private, no-store" };
 
@@ -11,9 +11,10 @@ export async function GET(request: Request, { params }: { params: Promise<{ comp
   const entries = new URL(request.url).searchParams;
   if (entries.get("tipo") === individualReport) return new Response(null, { status: 404, headers: noCache });
   const query: Query = {};
-  for (const key of ["tipo", "unidade", "inicio", "fim"]) query[key] = entries.get(key) ?? undefined;
+  for (const key of ["tipo", "unidade", "contrato", "inicio", "fim"]) query[key] = entries.get(key) ?? undefined;
   const kind = reportKind(query);
-  const filters = reportFilters(query, await reportingUnits(scope));
+  const [units, contracts] = await Promise.all([reportingUnits(scope), reportingContracts(scope)]);
+  const filters = reportFilters(query, units, contracts);
   if (filters.error) return new Response(filters.error, { status: 400, headers: noCache });
   return new Response(encodeCsv(await reportRows(scope, kind, filters)), {
     headers: {
