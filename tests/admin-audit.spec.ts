@@ -105,7 +105,7 @@ test("relatório filtra pelo número do contrato, na tela e no CSV", async ({ pa
     await expect(contract.locator("option")).toContainText([`OUT-${s.tag}`]);
     await expect(contract.locator("option", { hasText: `FORA ${s.tag}` })).toHaveCount(0);
     await contract.selectOption(other.id);
-    await page.getByRole("button", { name: "Aplicar filtros" }).click();
+    await page.getByRole("button", { name: "Filtrar" }).click();
     await expect(page).toHaveURL(new RegExp(`contrato=${other.id}`));
     await expect(rows).toHaveCount(1);
     await expect(rows).toContainText(`OUT-${s.tag}`);
@@ -131,8 +131,8 @@ test("Retirados de uso mostra só os itens do contrato atual do colaborador", as
     // Atual: contrato do colaborador. Antigo: contrato ao qual ele não está mais vinculado.
     const deliveries = [await deliver(s.warehouse.id, s.uniform), await deliver(old.id, s.scarce)];
     for (const delivery of deliveries) {
-      await db.deliveryRetirement.create({ data: { companyId, deliveryId: delivery.id, actorId: s.employeeAccount.id,
-        reason: "DAMAGED", note: `Retirada ${s.tag}`, retiredAt: new Date() } });
+      await db.delivery.update({ where: { companyId_id: { companyId, id: delivery.id } }, data: { retiredQuantity: 1,
+        retirements: { create: { id: randomUUID(), actorId: s.employeeAccount.id, reason: "DAMAGED", quantity: 1, note: `Retirada ${s.tag}`, retiredAt: new Date() } } } });
     }
     await login(page, s.employeeAccount);
     await page.goto("/tsa/meus-epis");

@@ -5,7 +5,8 @@ export function ReportTypeSelect({ selected, options, individual }: {
 }) {
   return <div className="field"><label htmlFor="report-type">Relatório</label><select id="report-type" name="tipo" defaultValue={selected}
     onChange={({ currentTarget }) => {
-      if (selected === individual || currentTarget.value === individual) currentTarget.form?.requestSubmit();
+      // Ficha e "O que comprar" têm campos próprios (colaborador; sem datas): troca a tela na hora.
+      if ([selected, currentTarget.value].some((value) => value === individual || value === "compras")) currentTarget.form?.requestSubmit();
     }}>
     {options.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
   </select></div>;

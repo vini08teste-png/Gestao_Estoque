@@ -7,15 +7,15 @@ import { deliveryWhere } from "@/lib/equipment-access";
 const privateHeaders = { "Cache-Control": "private, no-store" };
 const unavailable = () => new Response(null, { status: 404, headers: privateHeaders });
 
-/** Foto da retirada de uso: vê quem pode ver a entrega (o próprio colaborador e a gestão do escopo). */
-export async function GET(_: Request, { params }: { params: Promise<{ companyId: string; deliveryId: string }> }) {
-  const { companyId, deliveryId } = await params;
+/** Foto de uma retirada de uso: vê quem pode ver a entrega (o próprio colaborador e a gestão do escopo). */
+export async function GET(_: Request, { params }: { params: Promise<{ companyId: string; retirementId: string }> }) {
+  const { companyId, retirementId } = await params;
   const viewer = await loadViewer();
   const scope = viewer?.scopes.find((entry) => entry.companyId === companyId);
   if (viewer?.mustChangePassword || !scope) return unavailable();
 
   const photo = await db.retirementPhoto.findFirst({
-    where: { companyId, deliveryId, retirement: { delivery: deliveryWhere(scope) } },
+    where: { companyId, retirementId, retirement: { delivery: deliveryWhere(scope) } },
     select: { mime: true, content: true, sha256: true },
   });
   if (!photo) return unavailable();

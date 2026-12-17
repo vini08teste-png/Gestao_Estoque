@@ -13,7 +13,7 @@ import { db } from "@/lib/db";
 import { canCloseContract, canTransferStock, contractPending, operatingContracts } from "@/lib/contract-operations";
 import { contractStockWhere, employeeContractsWhere, employeesWhere, managedContracts, unitsWhere } from "@/lib/directory";
 import { canCloseReceipt, canEditEquipment, canSetContractMinimum, canSetStockMinimum, deliveryCorrectionFields, handlesStock, hasPersonalEquipment, operationalDeliveryWhere, ownEmployeeId, requestWhere } from "@/lib/equipment-access";
-import { brazilDay, caExpired, caExpiredEntryMessage, caExpiredMessage, deliveryMaxPastDays, formatDay, jobTitleKey, plusDays, receiptClosureReasons, remainingItemQuantity, replacementReason, requestMaxQuantity, retirementLabels, todayInBrazil } from "@/lib/equipment";
+import { brazilDay, caExpired, caExpiredEntryMessage, caExpiredMessage, deliveryMaxPastDays, formatDay, inUseQuantity, jobTitleKey, plusDays, receiptClosureReasons, remainingItemQuantity, replacementReason, retiredConsumed, requestMaxQuantity, retirementLabels, todayInBrazil } from "@/lib/equipment";
 import { closedContractReturn, deliveryOriginLot, itemReturnsToStock, personalUseReturn } from "@/lib/delivery-returns";
 import { openRequestStatuses } from "@/lib/reporting";
 import { isTreatmentGroup, treatmentGroups, treatmentToken, treatmentWhere } from "@/lib/request-treatment";
@@ -22,6 +22,7 @@ import { finishSave } from "@/lib/form-navigation";
 import { planHistoryImport, readHistoryImport, type HistoryImportResult } from "@/lib/history-import";
 import { contractNumberLabel } from "@/lib/organization";
 import { isMeasureUnit } from "@/lib/measure-units";
+import { employeeSizeFields, gridSizes, isSizeGrid, sizeGridKeys, validSize } from "@/lib/sizes";
 import { acceptanceCode, activeReceiptTerm, receiptHash, receiptPreview, receiptSeal, sealAvailable, type SignedReceipt } from "@/lib/receipt-signature";
 import { availableLotWhere } from "@/lib/stock-availability";
 
@@ -32,7 +33,9 @@ const transactionOptions = { isolationLevel: "Serializable" } as const;
 
 function field(data: FormData, key: string, label: string, max = 120, optional = false) {
   const value = text(data, key);
-  if ((!value && !optional) || value.length > max) invalid(`Confira o campo ${label} (até ${max} caracteres).`);
+  // Só espaços conta como vazio (text() já apara o valor).
+  if (!value && !optional) invalid(`Preencha o campo ${label}.`);
+  if (value.length > max) invalid(`O campo ${label} aceita até ${max} caracteres.`);
   return value;
 }
 
@@ -40,6 +43,18 @@ function count(data: FormData, key = "quantity", max = 1_000_000) {
   const value = Number(text(data, key));
   if (!Number.isInteger(value) || value < 1 || value > max) invalid(`Informe um número inteiro de 1 a ${max}.`);
   return value;
+}
+
+/** Entrada por tamanho: campos "size:PP", "size:M"... Pelo menos um tamanho com quantidade. */
+function sizedQuantities(data: FormData, grid: string) {
+  const entries = gridSizes(grid).flatMap((size) => {
+    const raw = text(data, `size:${size}`);
+    if (!raw || raw === "0") return [];
+    const quantity = Number(raw);
+    if (!/^\d+$/.test(raw) || quantity > 1_000_000) return invalid(`Confira a quantidade do tamanho ${size}: use um número inteiro de 0 a 1.000.000.`);
+    return [{ size, quantity }];
+  });
+  return entries.length ? entries : invalid("Informe a quantidade de pelo menos um tamanho.");
 }
 
 function parseDay(value: string) {
@@ -93,7 +108,13 @@ function equipmentValues(data: FormData) {
     reusable: category === "EPI" && data.get("reusable") === "on",
     notes: field(data, "notes", "Observações", 500, true),
     measureUnit: measureUnitValue(data),
+    sizeGrid: sizeGridValue(data),
   };
+}
+
+function sizeGridValue(data: FormData) {
+  const value = text(data, "sizeGrid");
+  return !value || isSizeGrid(value) ? value : invalid("Selecione a grade de tamanhos.");
 }
 
 /** CA: só números (até 10 dígitos). Aceita "CA 12.345" e guarda "12345". */
@@ -142,7 +163,7 @@ export async function saveEquipment(companyId: string, id: string | null, _: For
     await tx.equipmentEvent.create({ data: { companyId, actorId, subjectId: equipmentId, kind: id ? "EQUIPMENT_UPDATED" : "EQUIPMENT_CREATED",
       note: JSON.stringify({ name: values.name, certificate: values.certificate, active: values.active }) } });
   });
-  return finishSave(result, data, `/${companyId}/epis`);
+  return finishSave(result, data, `/${companyId}/epis?salvo=1`);
 }
 
 export async function saveWarehouse(companyId: string, warehouseId: string, _: FormResult, data: FormData) {
@@ -170,7 +191,6 @@ export async function addStock(companyId: string, movementId: string, _: FormRes
   const result = await mutate(companyId, handlesStock, async (tx, scope, actorId) => {
     if (await tx.stockMovement.findUnique({ where: { id: movementId, companyId, actorId }, select: { id: true } })) return;
     const warehouseId = field(data, "warehouse", contractNumberLabel);
-    const quantity = count(data);
     const warehouse = await tx.warehouse.findFirst({
       where: { companyId, AND: [{ id: warehouseId }, contractStockWhere(scope)], active: true, unit: { ...unitsWhere(scope), active: true } },
     });
@@ -181,21 +201,25 @@ export async function addStock(companyId: string, movementId: string, _: FormRes
     if (expiresAt && expiresAt < today) return invalid("A validade do produto já passou. Não é possível registrar entrada de material vencido.");
     const equipmentId = await resolveEquipment(tx, companyId, data, null);
     // NR-6: não se compra lote novo de EPI com CA vencido. Se o CA foi renovado, atualize a validade no Cadastro de itens.
-    const item = await tx.equipment.findUniqueOrThrow({ where: { companyId_id: { companyId, id: equipmentId } }, select: { caExpiresAt: true } });
+    const item = await tx.equipment.findUniqueOrThrow({ where: { companyId_id: { companyId, id: equipmentId } }, select: { caExpiresAt: true, sizeGrid: true } });
     if (caExpired(item, today)) return invalid(caExpiredEntryMessage(item.caExpiresAt!));
-    const code = `@ESTOQUE:${date || "SEM-VALIDADE"}`;
-    const lot = await tx.equipmentLot.upsert({
-      where: { companyId_equipmentId_code: { companyId, equipmentId, code } },
-      create: { companyId, equipmentId, code, expiresAt }, update: {}, select: { id: true, blocked: true },
-    });
-    if (lot.blocked) return invalid("Este item está bloqueado para esta validade.");
-    const key = { companyId, warehouseId, lotId: lot.id };
-    const balance = await tx.stock.findUnique({ where: { companyId_warehouseId_lotId: key }, select: { quantity: true } });
-    if ((balance?.quantity ?? 0) > 2_147_483_647 - quantity) return invalid("A entrada ultrapassa o limite de quantidade.");
-    await tx.stock.upsert({
-      where: { companyId_warehouseId_lotId: key }, create: { ...key, quantity }, update: { quantity: { increment: quantity } },
-    });
-    await tx.stockMovement.create({ data: { ...key, id: movementId, actorId, delta: quantity } });
+    // Item com tamanho: uma quantidade por tamanho (cada tamanho vira um lote). Sem tamanho: uma quantidade só.
+    const entries = item.sizeGrid ? sizedQuantities(data, item.sizeGrid) : [{ size: "", quantity: count(data) }];
+    for (const [index, { size, quantity }] of entries.entries()) {
+      const code = `@ESTOQUE:${date || "SEM-VALIDADE"}${size ? `:${size}` : ""}`;
+      const lot = await tx.equipmentLot.upsert({
+        where: { companyId_equipmentId_code: { companyId, equipmentId, code } },
+        create: { companyId, equipmentId, code, expiresAt, size }, update: {}, select: { id: true, blocked: true },
+      });
+      if (lot.blocked) return invalid(`Este item está bloqueado para esta validade${size ? ` no tamanho ${size}` : ""}.`);
+      const key = { companyId, warehouseId, lotId: lot.id };
+      const balance = await tx.stock.findUnique({ where: { companyId_warehouseId_lotId: key }, select: { quantity: true } });
+      if ((balance?.quantity ?? 0) > 2_147_483_647 - quantity) return invalid("A entrada ultrapassa o limite de quantidade.");
+      await tx.stock.upsert({
+        where: { companyId_warehouseId_lotId: key }, create: { ...key, quantity }, update: { quantity: { increment: quantity } },
+      });
+      await tx.stockMovement.create({ data: { ...key, id: index ? `${movementId}:${size}` : movementId, actorId, delta: quantity } });
+    }
   });
   if (!result.success) return result;
   return finishSave({ success: "Entrada registrada." }, data, `/${companyId}/estoque?entrada=1`);
@@ -206,7 +230,8 @@ export async function adjustStock(companyId: string, warehouseId: string, lotId:
   const result = await mutate(companyId, handlesStock, async (tx, scope, actorId) => {
     const raw = erase ? "0" : text(data, "quantity");
     const quantity = Number(raw);
-    if (!/^\d+$/.test(raw) || !Number.isInteger(quantity) || quantity > 2_147_483_647) return invalid("Informe uma quantidade inteira válida.");
+    // Mesmo limite da entrada de estoque: evita saldo absurdo por erro de digitação.
+    if (!/^\d+$/.test(raw) || !Number.isInteger(quantity) || quantity > 1_000_000) return invalid("Informe uma quantidade inteira de 0 a 1.000.000.");
     // Motivo obrigatório: o ajuste precisa ser explicável numa auditoria.
     const reason = field(data, "note", erase ? "Motivo da exclusão do saldo" : "Motivo do ajuste", 500);
     if (reason.length < 5) return invalid("Descreva o motivo com pelo menos 5 caracteres.");
@@ -230,17 +255,17 @@ export async function adjustStock(companyId: string, warehouseId: string, lotId:
   return result;
 }
 
-type Transfer = { id: string; originId: string; destinationId: string; equipmentId: string; quantity: number };
+type Transfer = { id: string; originId: string; destinationId: string; equipmentId: string; quantity: number; size: string };
 
 async function transferBetween(tx: Prisma.TransactionClient, scope: AccessScope, actorId: string, transfer: Transfer, approved: boolean) {
   const { companyId } = scope;
-  const { id, originId, destinationId, equipmentId, quantity } = transfer;
+  const { id, originId, destinationId, equipmentId, quantity, size } = transfer;
   const positions = await tx.stock.findMany({
-    where: { companyId, warehouseId: originId, quantity: { gt: 0 }, lot: { equipmentId } },
+    where: { companyId, warehouseId: originId, quantity: { gt: 0 }, lot: { equipmentId, ...(size && { size }) } },
     orderBy: [{ lot: { expiresAt: "asc" } }, { lotId: "asc" }],
     select: { lotId: true, quantity: true },
   });
-  if (positions.reduce((sum, row) => sum + row.quantity, 0) < quantity) return invalid("Saldo insuficiente no contrato de origem.");
+  if (positions.reduce((sum, row) => sum + row.quantity, 0) < quantity) return invalid(`Saldo insuficiente${size ? ` do tamanho ${size}` : ""} no contrato de origem.`);
   const updated = await tx.stockTransfer.updateMany({ where: { companyId, id, executedAt: null, cancelledAt: null },
     data: { executorId: actorId, executedAt: new Date(), ...(approved && { approverId: actorId }) } });
   if (!updated.count) return invalid("Esta transferência já foi resolvida.");
@@ -262,7 +287,7 @@ async function transferBetween(tx: Prisma.TransactionClient, scope: AccessScope,
     remaining -= moved;
   }
   await tx.equipmentEvent.create({ data: { companyId, actorId, subjectId: id, kind: "STOCK_TRANSFERRED",
-    note: JSON.stringify({ originId, destinationId, equipmentId, quantity, approved }) } });
+    note: JSON.stringify({ originId, destinationId, equipmentId, size, quantity, approved }) } });
 }
 
 export async function createStockTransfer(companyId: string, id: string, _: FormResult, data: FormData) {
@@ -277,11 +302,17 @@ export async function createStockTransfer(companyId: string, id: string, _: Form
     const valid = await tx.warehouse.count({ where: { companyId, id: { in: ids }, active: true, unit: { active: true } } });
     const authorized = await tx.warehouse.count({ where: { AND: [operatingContracts(scope), { id: { in: ids } }] } });
     if (valid !== 2 || (!canCloseContract(scope) ? authorized === 0 : authorized !== 2)) return invalid("Os contratos informados não estão disponíveis para esta operação.");
-    if (!await tx.equipment.findUnique({ where: { companyId_id: { companyId, id: equipmentId } } })) return invalid("Item indisponível na empresa.");
-    const transfer = await tx.stockTransfer.create({ data: { companyId, id, originId, destinationId, equipmentId, quantity, requesterId: actorId } });
+    const item = await tx.equipment.findUnique({ where: { companyId_id: { companyId, id: equipmentId } }, select: { sizeGrid: true } });
+    if (!item) return invalid("Item indisponível na empresa.");
+    // Item com tamanho: a transferência é de um tamanho.
+    const size = text(data, "size");
+    if (item.sizeGrid ? !validSize(item.sizeGrid, size) : size) {
+      return invalid(item.sizeGrid ? "Este item tem tamanhos: escolha o tamanho a transferir." : "Este item não tem tamanhos: deixe o tamanho em branco.");
+    }
+    const transfer = await tx.stockTransfer.create({ data: { companyId, id, originId, destinationId, equipmentId, size, quantity, requesterId: actorId } });
     if (authorized === 2) await transferBetween(tx, scope, actorId, transfer, false);
     else await tx.equipmentEvent.create({ data: { companyId, actorId, subjectId: id, kind: "STOCK_TRANSFER_REQUESTED",
-      note: JSON.stringify({ originId, destinationId, equipmentId, quantity }) } });
+      note: JSON.stringify({ originId, destinationId, equipmentId, size, quantity }) } });
   });
   return result.success ? { success: "Transferência registrada. Confira a situação na lista abaixo." } : result;
 }
@@ -337,24 +368,24 @@ export async function reopenContract(companyId: string, id: string, _: FormResul
  * Mínimo opcional de um item em um contrato. Sem valor, o contrato herda o mínimo geral do item na unidade.
  * Zero é um limite válido: desativa o alerta de saldo baixo, mantendo o de estoque zerado. Não movimenta quantidades.
  */
-export async function saveContractStockMinimum(companyId: string, warehouseId: string, equipmentId: string, _: FormResult, data: FormData) {
+export async function saveContractStockMinimum(companyId: string, warehouseId: string, equipmentId: string, size: string, _: FormResult, data: FormData) {
   return mutate(companyId, canSetContractMinimum, async (tx, scope, actorId) => {
     const contract = await tx.warehouse.findFirst({ where: { AND: [operatingContracts(scope), { id: warehouseId }] }, select: { unitId: true } });
     if (!contract) return invalid("Contrato ativo indisponível no seu escopo.");
-    if (!await tx.equipment.findUnique({ where: { companyId_id: { companyId, id: equipmentId }, active: true }, select: { id: true } })) {
-      return invalid("Selecione um item ativo desta empresa.");
-    }
+    const item = await tx.equipment.findUnique({ where: { companyId_id: { companyId, id: equipmentId }, active: true }, select: { sizeGrid: true } });
+    if (!item) return invalid("Selecione um item ativo desta empresa.");
+    if (item.sizeGrid ? !validSize(item.sizeGrid, size) : size) return invalid("Escolha um tamanho da grade do item.");
     const inherit = data.get("inherit") === "on";
     const raw = text(data, "quantity");
     const quantity = inherit ? null : Number(raw);
     if (!inherit && (!/^\d+$/.test(raw) || quantity! > 1_000_000)) return invalid("Informe um número inteiro de 0 a 1.000.000 ou utilize o mínimo geral do item.");
-    const key = { companyId, warehouseId, equipmentId };
-    const before = (await tx.contractStockMinimum.findUnique({ where: { companyId_warehouseId_equipmentId: key }, select: { quantity: true } }))?.quantity ?? null;
+    const key = { companyId, warehouseId, equipmentId, size };
+    const before = (await tx.contractStockMinimum.findUnique({ where: { companyId_warehouseId_equipmentId_size: key }, select: { quantity: true } }))?.quantity ?? null;
     if (before === quantity) return;
-    if (quantity === null) await tx.contractStockMinimum.delete({ where: { companyId_warehouseId_equipmentId: key } });
-    else await tx.contractStockMinimum.upsert({ where: { companyId_warehouseId_equipmentId: key }, create: { ...key, quantity }, update: { quantity } });
+    if (quantity === null) await tx.contractStockMinimum.delete({ where: { companyId_warehouseId_equipmentId_size: key } });
+    else await tx.contractStockMinimum.upsert({ where: { companyId_warehouseId_equipmentId_size: key }, create: { ...key, quantity }, update: { quantity } });
     await tx.equipmentEvent.create({ data: { companyId, actorId, subjectId: warehouseId, kind: "STOCK_MINIMUM_CHANGED",
-      note: JSON.stringify({ level: "contrato", unitId: contract.unitId, warehouseId, equipmentId, before, after: quantity }) } });
+      note: JSON.stringify({ level: "contrato", unitId: contract.unitId, warehouseId, equipmentId, size, before, after: quantity }) } });
   });
 }
 
@@ -367,25 +398,30 @@ export async function saveStockMinimum(companyId: string, _: FormResult, data: F
     if (!/^\d+$/.test(raw) || quantity > 1_000_000) return invalid("Informe um estoque mínimo entre 0 e 1.000.000.");
     const [unit, item] = await Promise.all([
       tx.unit.findFirst({ where: { AND: [unitsWhere(scope), { id: unitId, active: true }] }, select: { id: true } }),
-      tx.equipment.findUnique({ where: { companyId_id: { companyId, id: equipmentId }, active: true }, select: { id: true } }),
+      tx.equipment.findUnique({ where: { companyId_id: { companyId, id: equipmentId }, active: true }, select: { sizeGrid: true } }),
     ]);
     if (!unit || !item) return invalid("Selecione uma unidade no seu escopo e um item ativo desta empresa.");
-    const key = { companyId, unitId, equipmentId };
-    const before = (await tx.stockMinimum.findUnique({ where: { companyId_unitId_equipmentId: key }, select: { quantity: true } }))?.quantity ?? null;
-    await tx.stockMinimum.upsert({ where: { companyId_unitId_equipmentId: key }, create: { ...key, quantity }, update: { quantity } });
+    // Item com tamanho: o mínimo é por tamanho.
+    const size = text(data, "size");
+    if (item.sizeGrid ? !validSize(item.sizeGrid, size) : size) {
+      return invalid(item.sizeGrid ? "Este item tem tamanhos: escolha o tamanho do mínimo." : "Este item não tem tamanhos: deixe o tamanho em branco.");
+    }
+    const key = { companyId, unitId, equipmentId, size };
+    const before = (await tx.stockMinimum.findUnique({ where: { companyId_unitId_equipmentId_size: key }, select: { quantity: true } }))?.quantity ?? null;
+    await tx.stockMinimum.upsert({ where: { companyId_unitId_equipmentId_size: key }, create: { ...key, quantity }, update: { quantity } });
     if (before !== quantity) await tx.equipmentEvent.create({ data: { companyId, actorId, subjectId: unitId, kind: "STOCK_MINIMUM_CHANGED",
-      note: JSON.stringify({ level: "unidade", unitId, equipmentId, before, after: quantity }) } });
+      note: JSON.stringify({ level: "unidade", unitId, equipmentId, size, before, after: quantity }) } });
   });
   return result; // Um botão só: fica na lista e mostra "Alterações salvas."
 }
 
-export async function resetStockMinimum(companyId: string, unitId: string, equipmentId: string, _: FormResult) {
+export async function resetStockMinimum(companyId: string, unitId: string, equipmentId: string, size: string, _: FormResult) {
   return mutate(companyId, canSetStockMinimum, async (tx, scope, actorId) => {
-    const before = await tx.stockMinimum.findFirst({ where: { companyId, unitId, equipmentId, unit: unitsWhere(scope) }, select: { quantity: true } });
+    const before = await tx.stockMinimum.findFirst({ where: { companyId, unitId, equipmentId, size, unit: unitsWhere(scope) }, select: { quantity: true } });
     if (!before) return;
-    await tx.stockMinimum.deleteMany({ where: { companyId, unitId, equipmentId, unit: unitsWhere(scope) } });
+    await tx.stockMinimum.deleteMany({ where: { companyId, unitId, equipmentId, size, unit: unitsWhere(scope) } });
     await tx.equipmentEvent.create({ data: { companyId, actorId, subjectId: unitId, kind: "STOCK_MINIMUM_CHANGED",
-      note: JSON.stringify({ level: "unidade", unitId, equipmentId, before: before.quantity, after: null }) } });
+      note: JSON.stringify({ level: "unidade", unitId, equipmentId, size, before: before.quantity, after: null }) } });
   });
 }
 
@@ -428,6 +464,33 @@ export async function saveRule(companyId: string, _: FormResult, data: FormData)
   return result;
 }
 
+/** Liga ou desliga a aprovação de pedidos na empresa (só o administrador). Pedidos já abertos não mudam de situação. */
+/** Medidas do próprio colaborador (camisa, calça, calçado, luva). Só ele altera. */
+export async function saveMySizes(companyId: string, _: FormResult, data: FormData) {
+  return mutate(companyId, hasPersonalEquipment, async (tx, scope, actorId) => {
+    const id = scope.employee?.id;
+    if (!id) return invalid("Seu acesso não está vinculado a um cadastro de colaborador.");
+    const values = Object.fromEntries(sizeGridKeys.map((grid) => {
+      const value = text(data, employeeSizeFields[grid]);
+      if (value && !validSize(grid, value)) return invalid("Escolha um tamanho da lista.");
+      return [employeeSizeFields[grid], value];
+    }));
+    await tx.employee.update({ where: { companyId_id: { companyId, id } }, data: values });
+    await tx.equipmentEvent.create({ data: { companyId, actorId, subjectId: id, kind: "EMPLOYEE_SIZES_CHANGED", note: JSON.stringify(values) } });
+  });
+}
+
+export async function setRequestApproval(companyId: string, _: FormResult, data: FormData) {
+  const enabled = data.get("enabled") === "on";
+  const result = await mutate(companyId, canAdminister, async (tx, scope, actorId) => {
+    if (scope.company.requestApprovalEnabled === enabled) return;
+    await tx.company.update({ where: { id: companyId }, data: { requestApprovalEnabled: enabled } });
+    await tx.equipmentEvent.create({ data: { companyId, actorId, subjectId: companyId, kind: "REQUEST_APPROVAL_CHANGED",
+      note: JSON.stringify({ before: scope.company.requestApprovalEnabled, after: enabled }) } });
+  });
+  return result.success ? { success: enabled ? "Aprovação ativada. Os novos pedidos seguem as regras abaixo." : "Aprovação desativada. Os novos pedidos seguem direto para atendimento." } : result;
+}
+
 const supervisor = (scope: AccessScope) => scope.company.requestApprovalEnabled && scope.role === "SUPERVISOR" &&
   scope.employee?.active === true;
 
@@ -447,9 +510,9 @@ async function ownedDeliveryForUsage(tx: Prisma.TransactionClient, scope: Access
   const delivery = await tx.delivery.findUnique({
     where: { companyId_id: { companyId, id: deliveryId }, employeeId, voidedAt: null },
     select: {
-      equipmentId: true, warehouseId: true, historicalContractId: true, contractNumber: true, equipment: { select: { name: true, active: true, caExpiresAt: true } },
-      quantity: true, returnedQuantity: true, replacedWithoutReturn: true, conferenceMissing: true,
-      receipt: { select: { deliveryId: true } }, retirement: { select: { deliveryId: true } },
+      equipmentId: true, warehouseId: true, historicalContractId: true, contractNumber: true, equipment: { select: { name: true, active: true, caExpiresAt: true, sizeGrid: true } },
+      quantity: true, returnedQuantity: true, replacedWithoutReturn: true, conferenceMissing: true, retiredQuantity: true, size: true,
+      receipt: { select: { deliveryId: true } }, receiptClosureReason: true,
     },
   });
   if (!delivery) return invalid("A entrega não está disponível na sua área pessoal.");
@@ -457,19 +520,31 @@ async function ownedDeliveryForUsage(tx: Prisma.TransactionClient, scope: Access
   return delivery;
 }
 
-export async function retireDelivery(companyId: string, deliveryId: string, _: FormResult, data: FormData) {
+export async function retireDelivery(companyId: string, deliveryId: string, id: string, _: FormResult, data: FormData) {
   const result = await mutate(companyId, hasPersonalEquipment, async (tx, scope, actorId) => {
-    if ((await ownedDeliveryForUsage(tx, scope, deliveryId)).retirement) return;
+    // Mesmo formulário enviado de novo (clique duplo, nova tentativa): a retirada já foi registrada.
+    if (await tx.deliveryRetirement.findUnique({ where: { companyId_id: { companyId, id } }, select: { id: true } })) return;
+    const delivery = await ownedDeliveryForUsage(tx, scope, deliveryId);
+    const inUse = inUseQuantity(delivery);
+    if (!inUse) return invalid("Este item já foi retirado de uso.");
     const reason = text(data, "retirementReason") as RetirementReason;
     if (!Object.hasOwn(retirementLabels, reason)) return invalid("Selecione o motivo da retirada.");
     const note = field(data, "note", "Justificativa", 500);
+    // "Não confirmar" vale para a entrega inteira. No item em uso, o colaborador escolhe quantas unidades retira
+    // (formulário antigo, sem o campo, mantém o comportamento anterior: todas as unidades em uso).
+    const awaitingReceipt = Boolean(delivery.warehouseId && !delivery.receipt && !delivery.receiptClosureReason);
+    if (reason === "NOT_RECEIVED" && !awaitingReceipt) return invalid("Selecione o motivo da retirada.");
+    const quantity = awaitingReceipt || !data.has("quantity") ? inUse : Number(text(data, "quantity"));
+    if (!Number.isInteger(quantity) || quantity < 1 || quantity > inUse) return invalid(`Informe quantas unidades retirar: de 1 a ${inUse}.`);
     // Foto opcional (câmera ou galeria), com as mesmas regras da foto da troca.
     const photo = await readAttachment(data, "retirementPhoto");
     const retiredAt = new Date();
-    await tx.deliveryRetirement.create({ data: { companyId, deliveryId, actorId, reason, note, retiredAt,
+    await tx.delivery.update({ where: { companyId_id: { companyId, id: deliveryId } }, data: { retiredQuantity: { increment: quantity } } });
+    await tx.deliveryRetirement.create({ data: { companyId, id, deliveryId, actorId, reason, quantity, note, retiredAt,
       ...(photo && { photo: { create: photo.data } }) } });
     await tx.equipmentEvent.create({
-      data: { companyId, subjectId: deliveryId, actorId, kind: "ITEM_RETIRED", note, occurredAt: retiredAt },
+      data: { companyId, subjectId: deliveryId, actorId, kind: "ITEM_RETIRED", occurredAt: retiredAt,
+        note: JSON.stringify({ retirementId: id, quantity, reason: `${retirementLabels[reason]}: ${note}` }) },
     });
   });
   // "Não confirmar" (item aguardando confirmação) usa a mesma retirada, com aviso próprio na volta.
@@ -495,11 +570,17 @@ async function submitRequest(companyId: string, id: string, data: FormData, repl
     const selected = source ? (source.equipment.active && !caExpired(source.equipment) ? source.equipmentId : "__other") : field(data, "equipment", "Item");
     const equipmentId = selected === "__other" ? null : selected;
     const requestedItem = equipmentId ? null : source?.equipment.name ?? field(data, "requestedItem", "Descrição do item", 160);
+    // Tamanho: obrigatório para item com grade. Na troca, vale o informado ou o da entrega original.
+    let size = "";
     if (equipmentId) {
-      const item = await tx.equipment.findUnique({ where: { companyId_id: { companyId, id: equipmentId }, active: true }, select: { caExpiresAt: true } });
+      const item = await tx.equipment.findUnique({ where: { companyId_id: { companyId, id: equipmentId }, active: true }, select: { caExpiresAt: true, sizeGrid: true } });
       if (!item) return invalid("Selecione um item ativo desta empresa.");
       if (caExpired(item)) return invalid(caExpiredMessage);
-    }
+      if (item.sizeGrid) {
+        size = text(data, "size") || (source && validSize(item.sizeGrid, source.size) ? source.size : "");
+        if (!validSize(item.sizeGrid, size)) return invalid("Escolha o tamanho do item.");
+      }
+    } else if (source) size = source.size;
     const contracts = await tx.warehouse.findMany({ where: { companyId, ...employeeContractsWhere(employee), active: true,
       unit: { active: true } }, select: { id: true, unitId: true } });
     const chosen = text(data, "contract");
@@ -507,9 +588,9 @@ async function submitRequest(companyId: string, id: string, data: FormData, repl
     if (!contract) return invalid(contracts.length ? "Selecione um dos seus contratos." : "Seu cadastro precisa de um contrato ativo para solicitar itens.");
     // Um pedido aberto por item e contrato: evita pedidos repetidos do mesmo item.
     if (!source && equipmentId) {
-      const open = await tx.equipmentRequest.findFirst({ where: { companyId, employeeId: employee.id, equipmentId, contractId: contract.id,
+      const open = await tx.equipmentRequest.findFirst({ where: { companyId, employeeId: employee.id, equipmentId, contractId: contract.id, size,
         status: { in: [...openRequestStatuses()] } }, select: { openedAt: true } });
-      if (open) return invalid(`Você já tem um pedido aberto deste item neste contrato (aberto em ${formatDay(brazilDay(open.openedAt))}). Acompanhe em Meus pedidos.`);
+      if (open) return invalid(`Você já tem um pedido aberto deste item${size ? ` no tamanho ${size}` : ""} neste contrato (aberto em ${formatDay(brazilDay(open.openedAt))}). Acompanhe em Meus pedidos.`);
     }
     const status = equipmentId ? await routingStatus(tx, scope, contract.unitId, equipmentId) : "WAITING_CATALOG";
     const photo = source ? await readAttachment(data, "replacementPhoto") : undefined;
@@ -517,7 +598,7 @@ async function submitRequest(companyId: string, id: string, data: FormData, repl
     if (source && !reason && !photo) return invalid("Escreva a justificativa ou anexe uma foto.");
     await tx.equipmentRequest.create({
       data: { companyId, id, employeeId: employee.id, unitId: contract.unitId, contractId: contract.id, equipmentId, requestedItem, status, replacementForId,
-        quantity, reason, ...(photo && { photo: { create: photo.data } }) },
+        quantity, reason, size, ...(photo && { photo: { create: photo.data } }) },
     });
     await tx.equipmentEvent.create({ data: { companyId, subjectId: id, actorId, kind: status } });
   });
@@ -556,7 +637,7 @@ export async function requestReplacement(companyId: string, deliveryId: string, 
 /** "Retirar de uso" do item em uso: o motivo "Precisa de troca" abre o pedido de troca; os demais retiram o item. */
 export async function retireOrReplace(companyId: string, deliveryId: string, id: string, state: FormResult, data: FormData) {
   if (text(data, "retirementReason") === replacementReason.id) return submitRequest(companyId, id, data, deliveryId);
-  return retireDelivery(companyId, deliveryId, state, data);
+  return retireDelivery(companyId, deliveryId, id, state, data);
 }
 
 export async function identifyItem(companyId: string, id: string, _: FormResult, data: FormData) {
@@ -564,12 +645,14 @@ export async function identifyItem(companyId: string, id: string, _: FormResult,
     const row = await tx.equipmentRequest.findFirst({ where: { ...requestWhere(scope), id, status: "WAITING_CATALOG" } });
     if (!row) return invalid("A solicitação já foi tratada ou está fora do seu escopo.");
     const equipmentId = field(data, "equipment", "Item de catálogo");
-    const item = await tx.equipment.findUnique({ where: { companyId_id: { companyId, id: equipmentId }, active: true }, select: { caExpiresAt: true } });
+    const item = await tx.equipment.findUnique({ where: { companyId_id: { companyId, id: equipmentId }, active: true }, select: { caExpiresAt: true, sizeGrid: true } });
     if (!item) return invalid("Selecione um item ativo desta empresa.");
     // O pedido precisa terminar num item com CA válido (mesma regra do pedido do colaborador).
     if (caExpired(item)) return invalid("Este item está com o CA vencido. Escolha um modelo com CA válido ou atualize a validade no Cadastro de itens.");
+    const size = item.sizeGrid ? text(data, "size") : "";
+    if (item.sizeGrid && !validSize(item.sizeGrid, size)) return invalid("Este item tem tamanhos: escolha o tamanho pedido.");
     const status = await routingStatus(tx, scope, row.unitId, equipmentId);
-    await tx.equipmentRequest.update({ where: { companyId_id: { companyId, id } }, data: { equipmentId, status } });
+    await tx.equipmentRequest.update({ where: { companyId_id: { companyId, id } }, data: { equipmentId, status, size } });
     await tx.equipmentEvent.create({ data: { companyId, subjectId: id, actorId, kind: "ITEM_IDENTIFIED", note: equipmentId } });
   });
 }
@@ -633,10 +716,10 @@ async function readAttachment(data: FormData, fieldName: "proof" | "replacementP
   return { data: { mime, content, sha256: createHash("sha256").update(content).digest("hex") }, name: file.name.slice(0, 180) };
 }
 
-async function deliveryStock(tx: Prisma.TransactionClient, companyId: string, warehouseId: string, equipmentId: string, unitId: string, today: Date) {
+async function deliveryStock(tx: Prisma.TransactionClient, companyId: string, warehouseId: string, equipmentId: string, unitId: string, today: Date, size = "") {
   return tx.stock.findMany({
     where: { companyId, warehouseId, quantity: { gt: 0 }, warehouse: { active: true, unitId },
-      lot: { ...availableLotWhere(today), equipmentId } },
+      lot: { ...availableLotWhere(today), equipmentId, ...(size && { size }) } },
     orderBy: [{ lot: { expiresAt: { sort: "asc", nulls: "last" } } }, { lotId: "asc" }],
     select: { lotId: true, quantity: true },
   });
@@ -678,7 +761,7 @@ export async function registerDelivery(companyId: string, id: string, requestId:
     const request = requestId ? await tx.equipmentRequest.findFirst({
       where: { ...requestWhere(scope), id: requestId },
       include: {
-        replacementFor: { select: { id: true, employeeId: true, warehouseId: true, retirement: { select: { deliveryId: true } }, deliveredAt: true, voidedAt: true, quantity: true, returnedQuantity: true, replacedWithoutReturn: true, conferenceMissing: true,
+        replacementFor: { select: { id: true, employeeId: true, warehouseId: true, retiredQuantity: true, deliveredAt: true, voidedAt: true, quantity: true, returnedQuantity: true, replacedWithoutReturn: true, conferenceMissing: true,
           equipment: { select: { category: true, reusable: true } } } },
         itemReturn: { select: { returnedAt: true } },
       },
@@ -723,7 +806,8 @@ export async function registerDelivery(companyId: string, id: string, requestId:
           if (condition !== "apto" && condition !== "descarte") return invalid("Informe a condição avaliada do item antigo: descarte ou apto para reutilização.");
           let origin: { companyId: string; warehouseId: string; lotId: string } | null = null;
           if (condition === "apto") {
-            if (source.retirement) return invalid("O item antigo foi retirado de uso. Registre a devolução para descarte.");
+            // Unidades retiradas de uso não voltam ao estoque: o apto só cobre as unidades que seguem em uso.
+            if (quantity > inUseQuantity(source)) return invalid(inUseQuantity(source) ? `Só ${inUseQuantity(source)} un. do item antigo seguem em uso; as retiradas de uso vão para descarte.` : "O item antigo foi retirado de uso. Registre a devolução para descarte.");
             if (!itemReturnsToStock(source.equipment)) return invalid(personalUseReturn);
             const lotId = await deliveryOriginLot(tx, companyId, source.warehouseId, source.id);
             const lot = lotId && await tx.equipmentLot.findFirst({ where: { companyId, id: lotId, ...availableLotWhere(today) }, select: { id: true } });
@@ -734,7 +818,8 @@ export async function registerDelivery(companyId: string, id: string, requestId:
           await tx.deliveryReturn.create({ data: { companyId, requestId: request.id, deliveryId: source.id, actorId, quantity, returnedAt,
             condition, warehouseId: origin?.warehouseId ?? null, lotId: origin?.lotId ?? null } });
           await tx.delivery.update({
-            where: { companyId_id: { companyId, id: source.id } }, data: { returnedQuantity: { increment: quantity } },
+            where: { companyId_id: { companyId, id: source.id } },
+            data: { returnedQuantity: { increment: quantity }, retiredQuantity: { decrement: retiredConsumed(source, quantity, Boolean(origin)) } },
           });
           if (origin) {
             const credited = await tx.stock.updateMany({ where: { ...origin, quantity: { lte: 2_147_483_647 - quantity } }, data: { quantity: { increment: quantity } } });
@@ -749,7 +834,8 @@ export async function registerDelivery(companyId: string, id: string, requestId:
       } else if (!request.returnException) {
         if (quantity > remainingItemQuantity(source)) return invalid("A quantidade excede o que resta da entrega original.");
         await tx.equipmentRequest.update({ where: { companyId_id: { companyId, id: request.id } }, data: { returnException: exception } });
-        await tx.delivery.update({ where: { companyId_id: { companyId, id: source.id } }, data: { replacedWithoutReturn: { increment: quantity } } });
+        await tx.delivery.update({ where: { companyId_id: { companyId, id: source.id } },
+          data: { replacedWithoutReturn: { increment: quantity }, retiredQuantity: { decrement: retiredConsumed(source, quantity, false) } } });
         await tx.equipmentEvent.create({ data: { companyId, subjectId: source.id, actorId, kind: "REPLACED_WITHOUT_RETURN",
           note: JSON.stringify({ requestId: request.id, quantity, reason: exception }) } });
       }
@@ -771,12 +857,16 @@ export async function registerDelivery(companyId: string, id: string, requestId:
     const historicalId = await historicalContractId(tx, scope, contractNumber);
     // A partir de 01/12/2026, todo EPI registrado pertence a um contrato; registros antigos sem contrato continuam válidos.
     if (paper && !historicalId) return invalid(contractRequired);
-    const stocks = warehouseId && warehouse ? await deliveryStock(tx, companyId, warehouseId, equipmentId, warehouse.unitId, today) : [];
+    // Tamanho: o do pedido; sem pedido (ou pedido antigo sem tamanho), o escolhido no formulário. A baixa usa só lotes desse tamanho.
+    const { sizeGrid } = await tx.equipment.findUniqueOrThrow({ where: { companyId_id: { companyId, id: equipmentId } }, select: { sizeGrid: true } });
+    const size = sizeGrid ? request?.size || text(data, "size") : "";
+    if (sizeGrid && !validSize(sizeGrid, size)) return invalid("Este item tem tamanhos: escolha o tamanho entregue.");
+    const stocks = warehouseId && warehouse ? await deliveryStock(tx, companyId, warehouseId, equipmentId, warehouse.unitId, today, size) : [];
     if (warehouseId && !stocks.length) {
-      return invalid("O estoque selecionado não tem saldo disponível suficiente para este item.");
+      return invalid(size ? `O contrato não tem saldo do tamanho ${size} para este item.` : "O estoque selecionado não tem saldo disponível suficiente para este item.");
     }
     await tx.delivery.create({
-      data: { companyId, warehouseId, lotId: stocks[0]?.lotId ?? null, id, employeeId, actorId, equipmentId, quantity, deliveredAt, contractNumber, historicalContractId: historicalId,
+      data: { companyId, warehouseId, lotId: stocks[0]?.lotId ?? null, id, employeeId, actorId, equipmentId, quantity, size, deliveredAt, contractNumber, historicalContractId: historicalId,
         requestId: request?.id, trackedUsage: !paper, ...(proof && { proof: { create: { ...proof.data, name: proof.name } } }),
         ...(paper && { receipt: { create: { actorId, historical: true } } }) },
     });
@@ -911,7 +1001,8 @@ export async function editDelivery(companyId: string, id: string, _: FormResult,
   const result = await mutate(companyId, canAdminister, async (tx, scope, actorId) => {
     const key = { companyId_id: { companyId, id } };
     const delivery = await tx.delivery.findUnique({ where: { ...key, voidedAt: null }, include: {
-      stock: { select: { warehouse: { select: { unitId: true } } } }, receipt: true, retirement: { select: { retiredAt: true } },
+      stock: { select: { warehouse: { select: { unitId: true } } } }, receipt: true,
+      retirements: { select: { retiredAt: true }, orderBy: { retiredAt: "asc" }, take: 1 },
       request: { select: { openedAt: true, itemReturn: { select: { returnedAt: true } } } },
       returns: { orderBy: { returnedAt: "asc" }, take: 1, select: { returnedAt: true } },
       _count: { select: { replacementRequests: true } }, proof: { select: { sha256: true } },
@@ -929,7 +1020,7 @@ export async function editDelivery(companyId: string, id: string, _: FormResult,
     if (delivery.receipt && !delivery.receipt.historical && deliveredAt > brazilDay(delivery.receipt.confirmedAt)) {
       return invalid("A entrega deve anteceder ou coincidir com a confirmação de recebimento.");
     }
-    if (delivery.retirement && deliveredAt > brazilDay(delivery.retirement.retiredAt)) return invalid("A entrega deve anteceder ou coincidir com a retirada de uso.");
+    if (delivery.retirements[0] && deliveredAt > brazilDay(delivery.retirements[0].retiredAt)) return invalid("A entrega deve anteceder ou coincidir com a retirada de uso.");
     const editable = deliveryCorrectionFields(delivery);
     const quantity = editable.quantity ? count(data) : delivery.quantity;
     if (quantity < delivery.returnedQuantity + delivery.replacedWithoutReturn) {
@@ -957,7 +1048,7 @@ export async function editDelivery(companyId: string, id: string, _: FormResult,
         employeeId === delivery.employeeId && equipmentId === delivery.equipmentId && contractNumber === delivery.contractNumber && !proof) return;
     if (delivery.warehouseId && difference > 0) {
       if (!delivery.stock) return invalid("O estoque vinculado à entrega está indisponível.");
-      const stocks = await deliveryStock(tx, companyId, delivery.warehouseId, equipmentId, delivery.stock.warehouse.unitId, today);
+      const stocks = await deliveryStock(tx, companyId, delivery.warehouseId, equipmentId, delivery.stock.warehouse.unitId, today, delivery.size);
       await deductDeliveryStock(tx, { companyId, warehouseId: delivery.warehouseId }, id, actorId, stocks, difference);
     }
     if (delivery.warehouseId && difference < 0) {
@@ -1019,7 +1110,7 @@ export async function closeUnconfirmedReceipt(companyId: string, id: string, _: 
     const reason = text(data, "reason");
     if (!Object.hasOwn(receiptClosureReasons, reason)) return invalid("Selecione o motivo do encerramento.");
     const row = await tx.delivery.findFirst({ where: { AND: [operationalDeliveryWhere(scope), {
-      id, warehouseId: { not: null }, employee: { active: false }, receipt: null, receiptClosureReason: null, retirement: null,
+      id, warehouseId: { not: null }, employee: { active: false }, receipt: null, receiptClosureReason: null, retirements: { none: {} },
     }] } });
     if (!row || !remainingItemQuantity(row)) return invalid("Recebimento indisponível para encerramento administrativo.");
     await tx.delivery.update({ where: { companyId_id: { companyId, id } }, data: { receiptClosureReason: reason } });
@@ -1033,14 +1124,15 @@ export async function closeUnconfirmedReceipt(companyId: string, id: string, _: 
  * confirmação ou comprovante. Material apto volta ao saldo disponível do lote de origem; indisponível não volta ao estoque.
  * Contratos encerrados não recebem devoluções, para nenhum perfil.
  */
-export async function registerIndependentReturn(companyId: string, deliveryId: string, returnId: string, expected: number, _: FormResult, data: FormData) {
+export async function registerIndependentReturn(companyId: string, deliveryId: string, returnId: string, expected: number, back: string, _: FormResult, data: FormData) {
+  let emptied = false;
   const result = await mutate(companyId, handlesStock, async (tx, scope, actorId) => {
     if (await tx.independentReturn.findUnique({ where: { companyId_id: { companyId, id: returnId } }, select: { id: true } })) return;
     const delivery = await tx.delivery.findFirst({
       where: { AND: [operationalDeliveryWhere(scope), { id: deliveryId }] },
       select: { id: true, employeeId: true, equipmentId: true, warehouseId: true, historicalContractId: true, deliveredAt: true,
-        quantity: true, returnedQuantity: true, replacedWithoutReturn: true, conferenceMissing: true,
-        retirement: { select: { deliveryId: true } }, equipment: { select: { category: true, reusable: true } },
+        quantity: true, returnedQuantity: true, replacedWithoutReturn: true, conferenceMissing: true, retiredQuantity: true,
+        retirements: { select: { id: true }, take: 1 }, equipment: { select: { category: true, reusable: true } },
         stock: { select: { warehouse: { select: { id: true, active: true, unitId: true } } } },
         historicalContract: { select: { id: true, active: true, unitId: true } },
         replacementRequests: { where: { status: { in: ["WAITING_CATALOG", "PENDING_APPROVAL", "WAITING_DELIVERY"] } }, select: { id: true }, take: 1 } },
@@ -1052,14 +1144,17 @@ export async function registerIndependentReturn(companyId: string, deliveryId: s
     const remaining = remainingItemQuantity(delivery);
     if (remaining !== expected) return invalid("O registro mudou. Atualize a página e confira a quantidade disponível.");
     const quantity = count(data, "quantity", Math.max(remaining, 1));
-    if (!remaining) return invalid(delivery.retirement ? "As unidades retiradas de uso desta entrega já foram devolvidas." : "Não há unidades em uso nesta entrega.");
+    if (!remaining) return invalid(delivery.retirements.length ? "As unidades retiradas de uso desta entrega já foram devolvidas." : "Não há unidades em uso nesta entrega.");
     if (quantity > remaining) return invalid(`A devolução deve ter de 1 a ${remaining} un.`);
     const returnedAt = parseDay(text(data, "returnedAt"));
     if (returnedAt > todayInBrazil() || returnedAt < delivery.deliveredAt) return invalid("A data da devolução deve ficar entre a entrega e hoje.");
     const condition = text(data, "condition");
     if (condition !== "apto" && condition !== "indisponivel") return invalid("Selecione a condição do material.");
-    // Item retirado de uso pode ser recolhido fisicamente, mas nunca volta ao saldo disponível.
-    if (delivery.retirement && condition === "apto") return invalid("Este item foi retirado de uso. Registre a devolução como indisponível.");
+    // Item retirado de uso pode ser recolhido fisicamente, mas nunca volta ao saldo disponível: o apto só cobre as unidades em uso.
+    const inUse = inUseQuantity(delivery);
+    if (condition === "apto" && quantity > inUse) return invalid(inUse ? `Só ${inUse} un. seguem em uso; as unidades retiradas de uso são devolvidas como indisponíveis.` :
+      "Este item foi retirado de uso. Registre a devolução como indisponível.");
+    const retiredReturned = retiredConsumed(delivery, quantity, condition === "apto");
     // EPI de uso individual não volta ao estoque: só uniforme ou EPI marcado como reutilizável.
     if (condition === "apto" && !itemReturnsToStock(delivery.equipment)) return invalid(personalUseReturn);
     const lotId = await deliveryOriginLot(tx, companyId, delivery.warehouseId, delivery.id);
@@ -1069,9 +1164,10 @@ export async function registerIndependentReturn(companyId: string, deliveryId: s
       const lot = await tx.equipmentLot.findFirst({ where: { companyId, id: origin.lotId, ...availableLotWhere(todayInBrazil()) }, select: { id: true } });
       if (!lot) return invalid("O lote original está vencido, bloqueado ou o item está inativo. Registre o material como indisponível.");
     }
-    const updated = await tx.delivery.updateMany({ where: { companyId, id: delivery.id, returnedQuantity: delivery.returnedQuantity },
-      data: { returnedQuantity: { increment: quantity } } });
+    const updated = await tx.delivery.updateMany({ where: { companyId, id: delivery.id, returnedQuantity: delivery.returnedQuantity, retiredQuantity: delivery.retiredQuantity },
+      data: { returnedQuantity: { increment: quantity }, retiredQuantity: { decrement: retiredReturned } } });
     if (updated.count !== 1) return invalid("O registro mudou. Atualize a página e confira a quantidade disponível.");
+    emptied = quantity === remaining;
     await tx.independentReturn.create({ data: { companyId, id: returnId, deliveryId: delivery.id, actorId, quantity, returnedAt, condition,
       warehouseId: origin?.warehouseId ?? null, lotId: origin?.lotId ?? null } });
     if (condition === "apto" && origin) {
@@ -1081,10 +1177,14 @@ export async function registerIndependentReturn(companyId: string, deliveryId: s
     }
     await tx.equipmentEvent.create({ data: { companyId, actorId, subjectId: delivery.id, kind: "INDEPENDENT_RETURN_RECORDED", note: JSON.stringify({
       returnId, employeeId: delivery.employeeId, equipmentId: delivery.equipmentId, contractId: contract?.id ?? null, unitId: contract?.unitId ?? null,
-      lotId: origin?.lotId ?? null, quantity, condition, retired: Boolean(delivery.retirement), returnedAt: returnedAt.toISOString().slice(0, 10), remainingBefore: remaining, remainingAfter: remaining - quantity,
+      lotId: origin?.lotId ?? null, quantity, condition, retired: retiredReturned > 0, retiredReturned, returnedAt: returnedAt.toISOString().slice(0, 10), remainingBefore: remaining, remainingAfter: remaining - quantity,
     }) } });
   });
   if (!result.success) return result;
+  // Devolveu tudo: a janela não tem mais o que mostrar; volta para a lista de origem com o aviso de sucesso.
+  if (emptied && back.startsWith(`/${companyId}/`) && !back.startsWith("//") && !back.includes("\\")) {
+    redirect(`${back.slice(0, 300)}${back.includes("?") ? "&" : "?"}registrada=devolvida`);
+  }
   return { success: "Devolução registrada." };
 }
 
@@ -1102,10 +1202,10 @@ export async function confirmReceipts(companyId: string, deliveryIds: string[], 
   const request = await headers();
   const ipAddress = (request.get("x-forwarded-for")?.split(",")[0] ?? request.get("x-real-ip") ?? "").trim().slice(0, 64) || null;
   const userAgent = request.get("user-agent")?.slice(0, 300) || null;
-  return mutate(companyId, hasPersonalEquipment, async (tx, scope, actorId) => {
+  const result = await mutate(companyId, hasPersonalEquipment, async (tx, scope, actorId) => {
     const deliveries = await tx.delivery.findMany({
       where: { companyId, id: { in: ids }, employeeId: ownEmployeeId(scope), voidedAt: null },
-      select: { id: true, deliveredAt: true, warehouseId: true, retirement: { select: { deliveryId: true } },
+      select: { id: true, deliveredAt: true, warehouseId: true, retirements: { select: { id: true }, take: 1 },
         receipt: { select: { deliveryId: true } }, receiptClosureReason: true, quantity: true, returnedQuantity: true, replacedWithoutReturn: true,
         employee: { select: { id: true, name: true, registration: true } },
         equipment: { select: { id: true, name: true, certificate: true } },
@@ -1116,7 +1216,7 @@ export async function confirmReceipts(companyId: string, deliveryIds: string[], 
     const pending = deliveries.filter((delivery) => !delivery.receipt);
     if (!pending.length) return;
     if (pending.length !== deliveries.length) return invalid("Uma das entregas já foi confirmada. Atualize a página.");
-    if (pending.some((delivery) => !delivery.warehouseId || delivery.retirement || delivery.receiptClosureReason || !remainingItemQuantity(delivery))) {
+    if (pending.some((delivery) => !delivery.warehouseId || delivery.retirements.length || delivery.receiptClosureReason || !remainingItemQuantity(delivery))) {
       return invalid("Esta entrega não aguarda confirmação de recebimento.");
     }
     const confirmedAt = new Date();
@@ -1144,4 +1244,7 @@ export async function confirmReceipts(companyId: string, deliveryIds: string[], 
         ...(acceptanceId && { note: JSON.stringify({ acceptanceId, termVersion: term!.version, deliveries: pending.length }) }) } });
     }
   });
+  // O cartão sai de "Aguardando confirmação": volta para Meus EPIs com o aviso de sucesso.
+  if (result.success) redirect(`/${companyId}/meus-epis?confirmado=${ids.length}`);
+  return result;
 }

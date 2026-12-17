@@ -218,6 +218,9 @@ test("devolução independente parcial e integral atualiza uso e estoque sem alt
     await dialog.getByLabel("Quantidade devolvida").fill("2");
     await dialog.getByLabel(/Indisponível/).check();
     await dialog.getByRole("button", { name: "Registrar devolução" }).click();
+    // Devolveu tudo: volta ao histórico com o aviso; reabrir a devolução mostra que não resta nada.
+    await expect(page.getByRole("status")).toHaveText("Devolução registrada.");
+    await page.goto(dialogPath(delivery.id));
     await expect(dialog).toContainText("Não há unidades em uso nesta entrega.");
     expect(await balance()).toBe(before + 2);
 
@@ -291,6 +294,8 @@ test("contrato encerrado bloqueia devolução para todos os perfis e a reativaç
     await dialog.getByLabel("Quantidade devolvida").fill("1");
     await dialog.getByLabel(/Apto/).check();
     await dialog.getByRole("button", { name: "Registrar devolução" }).click();
+    await expect(page.getByRole("status")).toHaveText("Devolução registrada.");
+    await page.goto(`/tsa/entregas?devolver=${delivery.id}`);
     await expect(dialog).toContainText("Não há unidades em uso nesta entrega.");
     expect(await db.independentReturn.count({ where: { companyId, deliveryId: delivery.id } })).toBe(1);
     expect((await db.stock.findUniqueOrThrow({ where: { companyId_warehouseId_lotId: key } })).quantity).toBe(1);
@@ -414,7 +419,7 @@ test("estoque mínimo por contrato herda o mínimo geral e gera um alerta por co
     await page.goto("/tsa/alertas?tipo=estoque");
     await expect(alerts.filter({ hasText: `B-${s.tag}` })).toHaveCount(0);
     await setMinimum(b.id, null);
-    expect(await db.contractStockMinimum.findUnique({ where: { companyId_warehouseId_equipmentId: { companyId, warehouseId: b.id, equipmentId: s.uniform.item.id } } })).toBeNull();
+    expect(await db.contractStockMinimum.findUnique({ where: { companyId_warehouseId_equipmentId_size: { companyId, warehouseId: b.id, equipmentId: s.uniform.item.id, size: "" } } })).toBeNull();
     await page.goto("/tsa/alertas?tipo=estoque");
     await expect(alerts.filter({ hasText: `B-${s.tag}` })).toContainText("4 / 10 un.");
 
@@ -450,7 +455,7 @@ test("estoque mínimo por contrato herda o mínimo geral e gera um alerta por co
     await logout(page);
     await login(page, lynxAdmin, "lynx");
     expect((await page.request.get(minimumPath(s.warehouse.id))).status()).toBe(404);
-    expect((await db.contractStockMinimum.findUniqueOrThrow({ where: { companyId_warehouseId_equipmentId: {
-      companyId, warehouseId: s.warehouse.id, equipmentId: s.uniform.item.id } } })).quantity).toBe(20);
+    expect((await db.contractStockMinimum.findUniqueOrThrow({ where: { companyId_warehouseId_equipmentId_size: {
+      companyId, warehouseId: s.warehouse.id, equipmentId: s.uniform.item.id, size: "" } } })).quantity).toBe(20);
   } finally { await db.$disconnect(); }
 });

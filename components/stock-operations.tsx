@@ -14,9 +14,11 @@ import { caText, formatDay, todayInBrazil } from "@/lib/equipment";
 import { canSetContractMinimum } from "@/lib/equipment-access";
 import { availableLotWhere, effectiveMinimum, minimumSourceLabels, stockSituation } from "@/lib/stock-availability";
 import { stockContractLabel } from "@/lib/organization";
+import { gridSizes, validSize, withSize } from "@/lib/sizes";
+import { ItemSizeSelect } from "@/components/sized-quantity-field";
 
-export async function StockOperation({ scope, operation, warehouseId, lotId, viewerId, equipmentId }: {
-  scope: AccessScope; operation: string; warehouseId: string; lotId: string; viewerId: string; equipmentId?: string;
+export async function StockOperation({ scope, operation, warehouseId, lotId, viewerId, equipmentId, size = "" }: {
+  scope: AccessScope; operation: string; warehouseId: string; lotId: string; viewerId: string; equipmentId?: string; size?: string;
 }) {
   const companyId = scope.companyId;
   const root = `/${companyId}/estoque`;
@@ -31,14 +33,28 @@ export async function StockOperation({ scope, operation, warehouseId, lotId, vie
     const records = await db.stockMovement.findMany({ where: { companyId, warehouseId, lotId },
       orderBy: [{ occurredAt: "desc" }, { id: "desc" }], take: 50 });
     const date = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short", timeZone: "America/Sao_Paulo" });
+    const amount = new Intl.NumberFormat("pt-BR", { signDisplay: "exceptZero" });
+    // Quem fez e, no ajuste, o motivo informado (guardado no evento de auditoria do ajuste).
+    const [people, adjustments] = await Promise.all([
+      db.userScope.findMany({ where: { companyId, userId: { in: [...new Set(records.map(({ actorId }) => actorId))] } }, select: { userId: true, name: true } }),
+      db.equipmentEvent.findMany({ where: { companyId, subjectId: warehouseId, kind: { in: ["STOCK_ADJUSTED", "STOCK_POSITION_CLEARED"] } },
+        select: { note: true }, orderBy: { occurredAt: "desc" }, take: 500 }),
+    ]);
+    const names = new Map(people.map(({ userId, name }) => [userId, name]));
+    const reasons = new Map<string, string>();
+    for (const { note } of adjustments) {
+      try { const value = JSON.parse(note ?? ""); if (typeof value.movementId === "string" && typeof value.reason === "string") reasons.set(value.movementId, value.reason); } catch {}
+    }
     return page("Movimentações de estoque", <section className="panel">
-      <div className="panel-heading"><h2>{position.lot.equipment.name} · CA {caText(position.lot.equipment.certificate)} · {stockContractLabel(position.warehouse)}</h2><p>Até 50 registros mais recentes</p></div>
+      <div className="panel-heading"><h2>{withSize(position.lot.equipment.name, position.lot.size)} · CA {caText(position.lot.equipment.certificate)} · {stockContractLabel(position.warehouse)}</h2><p>Até 50 registros mais recentes</p></div>
       {records.length ? <div className="table-scroll" tabIndex={0} role="region" aria-label="Movimentações">
-        <table><thead><tr><th scope="col">Data e hora</th><th scope="col">Operação</th><th scope="col">Quantidade</th></tr></thead>
+        <table><thead><tr><th scope="col">Data e hora</th><th scope="col">Operação</th><th scope="col">Quantidade</th><th scope="col">Responsável</th><th scope="col">Motivo</th></tr></thead>
           <tbody>{records.map((row) => <tr key={row.id}>
             <td className="table-value"><time dateTime={row.occurredAt.toISOString()}>{date.format(row.occurredAt)}</time></td>
             <td>{row.adjustment ? "Ajuste" : row.returnId ? "Devolução de colaborador" : row.tradeReturnId ? "Devolução na troca" : row.transferId ? "Transferência" : row.deliveryId ? row.delta < 0 ? "Entrega" : "Estorno de entrega" : "Entrada"}</td>
-            <td>{row.delta > 0 ? `+${row.delta}` : row.delta}</td>
+            <td className="table-value">{amount.format(row.delta)}</td>
+            <td>{names.get(row.actorId) ?? "—"}</td>
+            <td>{reasons.get(row.id) ?? "—"}</td>
           </tr>)}</tbody></table>
       </div> : <p className="empty">Nenhuma movimentação registrada para esta posição.</p>}
     </section>);
@@ -46,26 +62,53 @@ export async function StockOperation({ scope, operation, warehouseId, lotId, vie
   if (operation === "minimo") {
     const contract = await db.warehouse.findFirst({ where: { AND: [operatingContracts(scope), { id: warehouseId }] }, include: { unit: true } });
     const item = equipmentId ? await db.equipment.findUnique({ where: { companyId_id: { companyId, id: equipmentId }, active: true } }) : null;
-    if (!contract || !item) notFound();
+    if (!contract || !item || (item.sizeGrid ? size && !validSize(item.sizeGrid, size) : size)) notFound();
+    const minimumHref = (value: string) => `${root}?acao=minimo&contrato=${encodeURIComponent(contract.id)}&item=${encodeURIComponent(item.id)}&tamanho=${encodeURIComponent(value)}`;
+    // Item com tamanho e sem tamanho escolhido: quadro com o saldo e o mínimo de cada tamanho.
+    if (item.sizeGrid && !size) {
+      const [positions, unitSettings, contractSettings] = await Promise.all([
+        db.stock.findMany({ where: { companyId, warehouseId: contract.id, lot: { ...availableLotWhere(todayInBrazil()), equipmentId: item.id } }, select: { quantity: true, lot: { select: { size: true } } } }),
+        db.stockMinimum.findMany({ where: { companyId, unitId: contract.unitId, equipmentId: item.id } }),
+        db.contractStockMinimum.findMany({ where: { companyId, warehouseId: contract.id, equipmentId: item.id } }),
+      ]);
+      return <ContractClosureDialog back={root} title="Estoque mínimo por tamanho" contract={`${item.name} · ${stockContractLabel(contract)} · ${contract.unit.name}`}>
+        <p className="report-hint">Cada tamanho tem o seu mínimo. Sem mínimo definido, o alerta aparece quando o tamanho zera.</p>
+        <div className="table-scroll" tabIndex={0} role="region" aria-label="Mínimo por tamanho">
+          <table><thead><tr><th scope="col">Tamanho</th><th scope="col">Disponível</th><th scope="col">Mínimo</th><th scope="col">Situação</th><th scope="col">Ação</th></tr></thead>
+            <tbody>{gridSizes(item.sizeGrid).map((value) => {
+              const balance = positions.filter(({ lot }) => lot.size === value).reduce((sum, { quantity }) => sum + quantity, 0);
+              const effective = effectiveMinimum(contractSettings.find((row) => row.size === value)?.quantity, unitSettings.find((row) => row.size === value)?.quantity, value);
+              const situation = stockSituation(balance, effective.minimum);
+              return <tr key={value}><th scope="row">{value}</th><td className="table-value">{balance}</td>
+                <td>{effective.minimum} · {effective.source === "padrao" ? "alerta ao zerar" : minimumSourceLabels[effective.source]}</td>
+                <td><span className={`badge${situation === "zerado" ? " deadline-danger" : situation === "baixo" ? " deadline-warning" : " active"}`}>
+                  {situation === "zerado" ? "Sem estoque" : situation === "baixo" ? "Estoque baixo" : "Normal"}</span></td>
+                <td><Link className="text-action" href={minimumHref(value)} aria-label={`Definir mínimo do tamanho ${value}`}>{canSetContractMinimum(scope) ? "Definir" : "Ver"}</Link></td></tr>;
+            })}</tbody></table>
+        </div>
+      </ContractClosureDialog>;
+    }
     const [available, unitSetting, contractSetting] = await Promise.all([
-      db.stock.aggregate({ where: { companyId, warehouseId: contract.id, lot: { ...availableLotWhere(todayInBrazil()), equipmentId: item.id } }, _sum: { quantity: true } }),
-      db.stockMinimum.findUnique({ where: { companyId_unitId_equipmentId: { companyId, unitId: contract.unitId, equipmentId: item.id } } }),
-      db.contractStockMinimum.findUnique({ where: { companyId_warehouseId_equipmentId: { companyId, warehouseId: contract.id, equipmentId: item.id } } }),
+      db.stock.aggregate({ where: { companyId, warehouseId: contract.id, lot: { ...availableLotWhere(todayInBrazil()), equipmentId: item.id, ...(size && { size }) } }, _sum: { quantity: true } }),
+      db.stockMinimum.findUnique({ where: { companyId_unitId_equipmentId_size: { companyId, unitId: contract.unitId, equipmentId: item.id, size } } }),
+      db.contractStockMinimum.findUnique({ where: { companyId_warehouseId_equipmentId_size: { companyId, warehouseId: contract.id, equipmentId: item.id, size } } }),
     ]);
     const balance = available._sum.quantity ?? 0;
-    const effective = effectiveMinimum(contractSetting?.quantity, unitSetting?.quantity);
+    const effective = effectiveMinimum(contractSetting?.quantity, unitSetting?.quantity, size);
     const situation = stockSituation(balance, effective.minimum);
-    return <ContractClosureDialog back={root} title="Estoque mínimo do contrato" contract={`${item.name} · CA ${caText(item.certificate)} · ${stockContractLabel(contract)} · ${contract.unit.name}`}>
+    return <ContractClosureDialog back={size ? `${root}?acao=minimo&contrato=${encodeURIComponent(contract.id)}&item=${encodeURIComponent(item.id)}` : root}
+      backLabel={size ? "Voltar aos tamanhos" : undefined} title="Estoque mínimo do contrato"
+      contract={`${withSize(item.name, size)} · CA ${caText(item.certificate)} · ${stockContractLabel(contract)} · ${contract.unit.name}`}>
       <dl className="return-summary">
         <div><dt>Estoque disponível</dt><dd>{balance} un.</dd></div>
-        <div><dt>Mínimo geral do item</dt><dd>{unitSetting ? `${unitSetting.quantity} un. na unidade` : minimumSourceLabels.padrao}</dd></div>
+        <div><dt>Mínimo geral do item</dt><dd>{unitSetting ? `${unitSetting.quantity} un. na unidade` : size ? "Não definido · alerta ao zerar" : minimumSourceLabels.padrao}</dd></div>
         <div><dt>Mínimo específico do contrato</dt><dd>{contractSetting ? `${contractSetting.quantity} un.` : "Não definido"}</dd></div>
         <div><dt>Limite utilizado</dt><dd><strong>{effective.minimum} un.</strong> · {minimumSourceLabels[effective.source]}</dd></div>
         <div><dt>Situação</dt><dd><span className={`badge${situation === "zerado" ? " deadline-danger" : situation === "baixo" ? " deadline-warning" : " active"}`}>
           {situation === "zerado" ? "Sem estoque" : situation === "baixo" ? "Estoque baixo" : "Normal"}</span></dd></div>
       </dl>
       {canSetContractMinimum(scope) ? <ActionForm
-        action={saveContractStockMinimum.bind(null, companyId, contract.id, item.id)} label="Salvar mínimo">
+        action={saveContractStockMinimum.bind(null, companyId, contract.id, item.id, size)} label="Salvar mínimo">
         <label className="check"><input type="checkbox" name="inherit" defaultChecked={!contractSetting} /> Utilizar mínimo geral do item</label>
         <label className="field">Mínimo específico do contrato
           <input type="number" name="quantity" min={0} max={1_000_000} inputMode="numeric" defaultValue={contractSetting?.quantity} />
@@ -127,12 +170,12 @@ export async function StockOperation({ scope, operation, warehouseId, lotId, vie
     if (!stock) notFound();
     const erase = operation === "zerar";
     return page(erase ? "Excluir saldo da posição" : "Editar quantidade", <section className="panel editor">
-      <div className="panel-heading"><h2>{stock.lot.equipment.name}</h2></div>
+      <div className="panel-heading"><h2>{withSize(stock.lot.equipment.name, stock.lot.size)}</h2></div>
       <ActionForm action={adjustStock.bind(null, companyId, warehouseId, lotId, stock.quantity, erase)}
         label={erase ? "Confirmar exclusão do saldo" : "Salvar quantidade"} destructive={erase}>
         <p>CA {caText(stock.lot.equipment.certificate)} · {stockContractLabel(stock.warehouse)} · {stock.lot.expiresAt ? `Validade ${formatDay(stock.lot.expiresAt)}` : "Sem validade informada"}</p>
         {erase ? <p>O saldo desta posição passa de {stock.quantity} para zero. As movimentações ficam registradas.</p> :
-          <label className="field">Quantidade correta<input name="quantity" type="number" min="0" max="2147483647" defaultValue={stock.quantity} required /></label>}
+          <label className="field">Quantidade correta<input name="quantity" type="number" min="0" max={1_000_000} inputMode="numeric" defaultValue={stock.quantity} required /></label>}
         {/* Motivo obrigatório: explica a diferença numa auditoria (perda, contagem, avaria...). */}
         <label className="field">{erase ? "Motivo da exclusão do saldo" : "Motivo do ajuste"}
           <textarea name="note" required minLength={5} maxLength={500} rows={2}
@@ -146,7 +189,7 @@ export async function StockOperation({ scope, operation, warehouseId, lotId, vie
       include: { unit: true }, orderBy: { name: "asc" } }),
     db.warehouse.findMany({ where: operatingContracts(scope), select: { id: true } }),
     db.warehouse.findMany({ where: { companyId, ...contractStockWhere(scope), unit: unitsWhere(scope) }, select: { id: true } }),
-    db.equipment.findMany({ where: { companyId }, select: { id: true, name: true }, orderBy: { name: "asc" } }),
+    db.equipment.findMany({ where: { companyId }, select: { id: true, name: true, sizeGrid: true }, orderBy: { name: "asc" } }),
   ]);
   const ids = allowed.map(({ id }) => id);
   const visibleIds = visible.map(({ id }) => id);
@@ -165,8 +208,9 @@ export async function StockOperation({ scope, operation, warehouseId, lotId, vie
               <option value="">Selecione</option>{contracts.map((row) => <option key={row.id} value={row.id}>{stockContractLabel(row)} · {row.unit.name}</option>)}
             </select></label>)}
           <label className="field">Item<select name="equipment" required defaultValue={items.some(({ id }) => id === equipmentId) ? equipmentId : ""}>
-            <option value="">Selecione</option>{items.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+            <option value="">Selecione</option>{items.map((item) => <option key={item.id} value={item.id}>{item.name}{item.sizeGrid ? " · com tamanhos" : ""}</option>)}
           </select></label>
+          <ItemSizeSelect grids={Object.fromEntries(items.flatMap(({ id, sizeGrid }) => sizeGrid ? [[id, sizeGrid]] : []))} />
           <label className="field">Quantidade<input name="quantity" type="number" min="1" max="1000000" required /></label>
         </div>
         {scope.role === "SUPERVISOR" && <small>Quando apenas um dos contratos estiver no seu escopo, a transferência aguardará autorização.</small>}
@@ -179,7 +223,7 @@ export async function StockOperation({ scope, operation, warehouseId, lotId, vie
         const approve = pending && canCloseContract(scope) && ids.includes(row.originId) && ids.includes(row.destinationId);
         const cancel = pending && (approve || row.requesterId === viewerId);
         return <article className="panel request-card" key={row.id}>
-          <h3>{row.equipment.name} · {row.quantity} un.</h3>
+          <h3>{withSize(row.equipment.name, row.size)} · {row.quantity} un.</h3>
           <p>CA {caText(row.equipment.certificate)} · {stockContractLabel(row.origin)} → {stockContractLabel(row.destination)}</p>
           <p>{row.cancelledAt ? "Cancelada" : row.executedAt ? "Concluída" : "Aguardando autorização"}</p>
           {(approve || cancel) && <details className="record-details"><summary>Ações</summary>

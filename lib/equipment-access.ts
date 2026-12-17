@@ -49,7 +49,7 @@ export function operationalDeliveryWhere(scope: AccessScope): Prisma.DeliveryWhe
 }
 
 export const deliveriesAwaitingReceipt = {
-  warehouseId: { not: null }, receipt: null, receiptClosureReason: null, retirement: null, returnedQuantity: { lt: db.delivery.fields.quantity },
+  warehouseId: { not: null }, receipt: null, receiptClosureReason: null, retirements: { none: {} }, returnedQuantity: { lt: db.delivery.fields.quantity },
 } satisfies Prisma.DeliveryWhereInput;
 
 export async function pendingReceiptWhere(scope: Prisma.DeliveryWhereInput): Promise<Prisma.DeliveryWhereInput> {
@@ -62,12 +62,12 @@ export async function pendingReceiptWhere(scope: Prisma.DeliveryWhereInput): Pro
 }
 
 export function deliveryCorrectionFields(delivery: {
-  warehouseId: string | null; requestId: string | null; retirement: object | null; proof: object | null;
+  warehouseId: string | null; requestId: string | null; retirements: object[]; proof: object | null;
   conferenceRevision?: number; receiptClosureReason?: string | null; returnedQuantity: number; replacedWithoutReturn: number;
   _count: { replacementRequests: number };
 }) {
   // Devoluções e substituições já apontam para esta entrega: trocar pessoa, item ou quantidade quebraria o vínculo.
-  const linked = Boolean(delivery.requestId || delivery.retirement || delivery._count.replacementRequests || delivery.conferenceRevision ||
+  const linked = Boolean(delivery.requestId || delivery.retirements.length || delivery._count.replacementRequests || delivery.conferenceRevision ||
     delivery.receiptClosureReason || delivery.returnedQuantity || delivery.replacedWithoutReturn);
   return { quantity: !linked, assignment: !linked && !delivery.warehouseId && !delivery.proof };
 }

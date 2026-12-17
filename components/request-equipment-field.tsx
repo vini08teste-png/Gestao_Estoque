@@ -6,6 +6,8 @@ import { Icon } from "@/components/icon";
 /** Item que o colaborador pode pedir, já com os textos prontos (CA, validade e foto) vindos do servidor. */
 export type RequestOption = {
   id: string; name: string; certificate: string | null; validUntil: string | null; expired: boolean; maker: string | null; photo?: string;
+  /** Grade do item (vazia = sem tamanho), o rótulo da grade e o tamanho do colaborador para ela (de Minhas medidas). */
+  sizes?: readonly string[]; sizeLabel?: string; mySize?: string;
 };
 
 const normalize = (value: string) => value.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLocaleLowerCase("pt-BR").replace(/\s+/g, " ").trim();
@@ -34,6 +36,7 @@ export function RequestEquipmentField({ options: all, selected = "" }: { options
   // O item já escolhido continua na lista mesmo fora da busca.
   const shown = picking ? options.filter((option) => option.id === choice || matches(option)) : options.filter(({ id }) => id === choice);
   const other = choice === "__other";
+  const chosen = options.find(({ id }) => id === choice);
 
   // Ao reabrir a lista ("Trocar item"), o item escolhido fica à vista e recebe o foco.
   useEffect(() => {
@@ -84,5 +87,12 @@ export function RequestEquipmentField({ options: all, selected = "" }: { options
       {picking ? <button className="text-action catalog-alternative" type="button" onClick={() => setChoice("__other")}>Não encontrei o item</button> :
         <button className="button request-item-change" type="button" onClick={() => { reopened.current = true; setQuery(""); setPicking(true); }}>Trocar item</button>}
     </fieldset>
+    {chosen?.sizes?.length ? <label className="field" key={chosen.id}>Tamanho
+      <select name="size" defaultValue={chosen.mySize ?? ""} required>
+        <option value="">Selecione</option>
+        {chosen.sizes.map((size) => <option key={size} value={size}>{size}</option>)}
+      </select>
+      <small>{chosen.mySize ? `Preenchido com a sua medida (${chosen.sizeLabel}). Troque se precisar.` : "Dica: informe suas medidas em Meu cadastro para o tamanho vir preenchido."}</small>
+    </label> : null}
   </>;
 }

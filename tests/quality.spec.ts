@@ -500,7 +500,9 @@ test("colaborador retira item vencido de uso e justifica a troca sem apagar a en
   await expect(card).toHaveCount(0);
   await expect(cards).toHaveCount(1);
   const retiredCard = page.locator(".personal-retired-card").filter({ hasText: label });
-  const retirementUrl = `/fotos-de-retirada/tsa/${selected!.replace(/^entrega-/, "")}`;
+  const retirement = await db.deliveryRetirement.findFirstOrThrow({ where: { companyId, deliveryId: selected!.replace(/^entrega-/, "") } });
+  expect(retirement.quantity).toBe(1);
+  const retirementUrl = `/fotos-de-retirada/tsa/${retirement.id}`;
   await expect(retiredCard.getByRole("link", { name: "Ver foto da retirada" })).toHaveAttribute("href", retirementUrl);
   expect(await (await page.request.get(retirementUrl)).body()).toEqual(retirementPhoto);
   await retiredCard.getByRole("button", { name: "Solicitar troca", exact: true }).click();
@@ -509,11 +511,11 @@ test("colaborador retira item vencido de uso e justifica a troca sem apagar a en
   await expect(page.getByRole("status")).toHaveText("Solicitação enviada.");
   const replacement = await db.equipmentRequest.findFirstOrThrow({
     where: { companyId, employeeId: scenario.worker.id, reason: "Preciso repor o item retirado por vencimento." },
-    include: { replacementFor: { include: { retirement: true } } },
+    include: { replacementFor: { include: { retirements: true } } },
   });
   expect(replacement.status).toBe("PENDING_APPROVAL");
-  expect(replacement.replacementFor?.retirement?.actorId).toBe(scenario.employeeAccount.id);
-  expect(replacement.replacementFor?.retirement?.reason).toBe("EXPIRED");
+  expect(replacement.replacementFor?.retirements[0]?.actorId).toBe(scenario.employeeAccount.id);
+  expect(replacement.replacementFor?.retirements[0]?.reason).toBe("EXPIRED");
   expect(await db.delivery.count({ where: stockKey })).toBe(2);
   expect(await db.stockMovement.count({ where: stockKey })).toBe(3);
   await page.goto("/tsa/meus-epis");
@@ -1047,22 +1049,22 @@ test("filtra e ordena o Histórico dentro da unidade autorizada", async ({ page 
   const search = page.getByRole("form", { name: "Filtros do histórico" });
   const rows = page.getByRole("row").filter({ hasText: item.name });
   await search.getByRole("searchbox").fill(item.name.toUpperCase());
-  await search.getByRole("button", { name: "Aplicar" }).click();
+  await search.getByRole("button", { name: "Filtrar" }).click();
   await expect(page).toHaveURL(/\?q=/);
   await expect(page.getByRole("row").filter({ has: page.getByRole("cell", { name: item.name, exact: true }) })).toHaveCount(2);
   await expect(rows.first()).toContainText("10/08/2025");
   const order = search.getByRole("combobox", { name: "Ordenar por" });
   await order.selectOption("entrega-recente");
-  await search.getByRole("button", { name: "Aplicar" }).click();
+  await search.getByRole("button", { name: "Filtrar" }).click();
   await expect(rows.first()).toContainText("20/08/2025");
   await search.getByLabel("Entrega de").fill("2025-08-11");
   await search.getByLabel("Entrega até").fill("2025-08-20");
   await search.getByRole("combobox", { name: "Recebimento" }).selectOption("anterior");
-  await search.getByRole("button", { name: "Aplicar" }).click();
+  await search.getByRole("button", { name: "Filtrar" }).click();
   await expect(rows).toHaveCount(1);
   await expect(rows.first()).toContainText("20/08/2025");
   await search.getByRole("combobox", { name: "Recebimento" }).selectOption("confirmado");
-  await search.getByRole("button", { name: "Aplicar" }).click();
+  await search.getByRole("button", { name: "Filtrar" }).click();
   await expect(rows).toHaveCount(0);
   await search.getByRole("link", { name: "Limpar" }).click();
   await expect(page).toHaveURL(/\/entregas$/);
@@ -1256,7 +1258,7 @@ test("Equipe filtra pendências e diferencia validades e configuração de itens
   const filters = page.getByRole("form", { name: "Filtros da equipe" });
   await expect(page.locator(".team-member[open]")).toHaveCount(0);
   await expect(filters.getByRole("combobox", { name: "Unidade" })).toHaveCount(0);
-  await filters.locator(".team-extra-filters > summary").click();
+  await filters.getByRole("button", { name: "Mais filtros" }).click();
   await expect(filters.getByRole("combobox", { name: "Unidade" }).locator(`option[value="${scenario.outsideUnit.id}"]`)).toHaveCount(0);
   await filters.getByRole("combobox", { name: "Unidade" }).selectOption(person.unitId);
   await filters.getByRole("combobox", { name: "Contrato", exact: true }).selectOption(teamContract.id);

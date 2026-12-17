@@ -10,15 +10,22 @@ export const requestLabels: Record<RequestStatus, string> = {
 };
 
 export const retirementLabels: Record<RetirementReason, string> = {
+  NOT_RECEIVED: "Não recebi / item errado",
   EXPIRED: "Fora da validade",
   DAMAGED: "Dano ou desgaste",
   OTHER: "Outro motivo",
 };
+/** Motivos do "Retirar de uso" (item já recebido). */
+export const usageRetirementReasons = (["EXPIRED", "DAMAGED", "OTHER"] as const).map((id) => ({ id, name: retirementLabels[id] }));
+/** Motivos do "Não confirmar" (item aguardando confirmação de recebimento). */
+export const refusalReasons = (["NOT_RECEIVED", "DAMAGED", "EXPIRED", "OTHER"] as const).map((id) => ({ id, name: retirementLabels[id] }));
 
 /** Coluna "CA" das listas de itens: uniforme e item sem CA aparecem com "—". */
 /** Endereço da foto do item; leva parte do hash para o navegador poder guardar a imagem até ela mudar. */
 export const itemPhotoUrl = (companyId: string, item: { id: string; photo: { sha256: string } | null }) =>
   item.photo ? `/fotos-de-itens/${companyId}/${encodeURIComponent(item.id)}?v=${item.photo.sha256.slice(0, 12)}` : undefined;
+/** "Falta 1 un." / "Faltam 2 un." */
+export const missingText = (quantity: number) => `${quantity === 1 ? "Falta" : "Faltam"} ${quantity} un.`;
 export const caText = (certificate: string | null | undefined) => certificate?.trim() || "—";
 
 /** Opção extra no "Retirar de uso" do item em uso: não retira, abre o pedido de troca (o item segue em uso até a substituição). */
@@ -26,8 +33,22 @@ export const replacementReason = { id: "TROCA", name: "Precisa de troca" } as co
 
 type ItemQuantity = { quantity: number; returnedQuantity: number; replacedWithoutReturn?: number; conferenceMissing?: number };
 
-export function itemsInUse<T extends ItemQuantity & { retirement: object | null }>(deliveries: T[]) {
-  return deliveries.filter((row) => !row.retirement && remainingItemQuantity(row) > 0);
+/** Entregas com alguma unidade em uso (as unidades retiradas de uso não contam). */
+export function itemsInUse<T extends ItemQuantity & { retiredQuantity: number }>(deliveries: T[]) {
+  return deliveries.filter((row) => inUseQuantity(row) > 0);
+}
+
+/** Unidades em uso: o que ainda está com o colaborador, menos o que ele retirou de uso e aguarda devolução ou troca. */
+export function inUseQuantity(row: ItemQuantity & { retiredQuantity: number }) {
+  return Math.max(0, remainingItemQuantity(row) - row.retiredQuantity);
+}
+
+/**
+ * Quantas unidades retiradas de uso saem com uma devolução ou substituição. O material apto (volta ao estoque) só pode vir
+ * das unidades em uso; o descarte e a troca sem devolução consomem primeiro as unidades retiradas.
+ */
+export function retiredConsumed(row: { retiredQuantity: number }, quantity: number, reusable: boolean) {
+  return reusable ? 0 : Math.min(row.retiredQuantity, quantity);
 }
 
 /**

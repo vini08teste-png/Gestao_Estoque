@@ -59,6 +59,12 @@ model Employee {
   jobTitle     String
   active       Boolean    @default(true)
   supervisorId String?
+  /// Medidas informadas pelo próprio colaborador (lib/sizes.ts).
+  sizeTop          String @default("") @db.VarChar(8)
+  sizeBottomLetter String @default("") @db.VarChar(8)
+  sizeBottomNumber String @default("") @db.VarChar(8)
+  sizeShoe         String @default("") @db.VarChar(8)
+  sizeGlove        String @default("") @db.VarChar(8)
   company      Company    @relation(fields: [companyId], references: [id], onDelete: Restrict)
   unit         Unit       @relation(fields: [companyId, unitId], references: [companyId, id], onDelete: Restrict)
   contract     Warehouse? @relation(fields: [companyId, unitId, contractId], references: [companyId, unitId, id], onDelete: Restrict, onUpdate: Restrict)
@@ -174,6 +180,7 @@ enum ItemCategory {
 }
 
 enum RetirementReason {
+  NOT_RECEIVED
   EXPIRED
   DAMAGED
   OTHER
@@ -194,6 +201,8 @@ model Equipment {
   active      Boolean  @default(true)
   /// EPI que pode voltar ao estoque depois de devolvido (ex.: capacete, cinto). Uniforme sempre pode; os demais EPIs, não.
   reusable    Boolean  @default(false)
+  /// Grade de tamanhos (TOP, BOTTOM_LETTER, BOTTOM_NUMBER, SHOE, GLOVE) ou "" = sem tamanho. Ver lib/sizes.ts.
+  sizeGrid    String   @default("") @db.VarChar(20)
   company     Company  @relation(fields: [companyId], references: [id], onDelete: Restrict)
   lots        EquipmentLot[]
   requests    EquipmentRequest[]
@@ -255,6 +264,8 @@ model EquipmentLot {
   code         String
   expiresAt    DateTime? @db.Date
   blocked      Boolean @default(false)
+  /// Tamanho do lote ("" = sem tamanho). O código do lote inclui o tamanho.
+  size         String @default("") @db.VarChar(8)
   equipment    Equipment @relation(fields: [companyId, equipmentId], references: [companyId, id], onDelete: Restrict)
   stocks       Stock[]
 
@@ -266,11 +277,12 @@ model StockMinimum {
   companyId   String
   unitId      String
   equipmentId String
+  size        String @default("") @db.VarChar(8)
   quantity    Int
   unit        Unit @relation(fields: [companyId, unitId], references: [companyId, id], onDelete: Restrict)
   equipment   Equipment @relation(fields: [companyId, equipmentId], references: [companyId, id], onDelete: Restrict)
 
-  @@id([companyId, unitId, equipmentId])
+  @@id([companyId, unitId, equipmentId, size])
 }
 
 model Stock {
@@ -295,6 +307,7 @@ model StockTransfer {
   originId String
   destinationId String
   equipmentId String
+  size String @default("") @db.VarChar(8)
   quantity Int
   requesterId String
   approverId String?
@@ -363,6 +376,7 @@ model EquipmentRequest {
   contractId  String?
   equipmentId String?
   requestedItem String?
+  size        String @default("") @db.VarChar(8)
   quantity    Int
   reason      String
   status      RequestStatus
@@ -397,11 +411,15 @@ model Delivery {
   actorId        String
   requestId      String?
   quantity       Int
+  /// Tamanho entregue (copiado do lote).
+  size           String @default("") @db.VarChar(8)
   returnedQuantity Int @default(0)
   replacedWithoutReturn Int @default(0)
   trackedUsage Boolean @default(true)
   conferenceRevision Int @default(0)
   conferenceMissing Int @default(0)
+  /// Unidades retiradas de uso que ainda estão com o colaborador (saem ao serem devolvidas ou substituídas).
+  retiredQuantity Int @default(0)
   /// Obsoleto: substituído por UnregisteredEquipment. Mantido no banco para publicação sem interrupção.
   conferenceUnregistered Boolean @default(false)
   conferenceAt           DateTime?
@@ -423,7 +441,7 @@ model Delivery {
   movements      StockMovement[]
   proof          DeliveryProof?
   receipt        DeliveryReceipt?
-  retirement     DeliveryRetirement?
+  retirements    DeliveryRetirement[]
   returns        DeliveryReturn[]
   independentReturns     IndependentReturn[]
   replacementRequests EquipmentRequest[] @relation("ReplacementFor")
@@ -456,30 +474,34 @@ model DeliveryReturn {
   @@index([companyId, deliveryId])
 }
 
+/// Cada retirada de uso tem a sua quantidade: o colaborador pode retirar só parte das unidades de uma entrega.
 model DeliveryRetirement {
   companyId String
+  id String
   deliveryId String
   actorId String
   reason RetirementReason
+  quantity Int
   note String
   retiredAt DateTime @default(now())
   delivery Delivery @relation(fields: [companyId, deliveryId], references: [companyId, id], onDelete: Restrict)
   actor User @relation(fields: [actorId], references: [id], onDelete: Restrict)
   photo RetirementPhoto?
 
-  @@id([companyId, deliveryId])
+  @@id([companyId, id])
+  @@index([companyId, deliveryId])
 }
 
 /// Foto opcional tirada pelo colaborador ao retirar o item de uso (ex.: item danificado).
 model RetirementPhoto {
-  companyId  String
-  deliveryId String
-  mime       String
-  sha256     String
-  content    Bytes
-  retirement DeliveryRetirement @relation(fields: [companyId, deliveryId], references: [companyId, deliveryId], onDelete: Restrict)
+  companyId    String
+  retirementId String
+  mime         String
+  sha256       String
+  content      Bytes
+  retirement   DeliveryRetirement @relation(fields: [companyId, retirementId], references: [companyId, id], onDelete: Restrict)
 
-  @@id([companyId, deliveryId])
+  @@id([companyId, retirementId])
 }
 
 model DeliveryReceipt {
@@ -625,9 +647,10 @@ model ContractStockMinimum {
   companyId   String
   warehouseId String
   equipmentId String
+  size        String @default("") @db.VarChar(8)
   quantity    Int
   warehouse   Warehouse @relation(fields: [companyId, warehouseId], references: [companyId, id], onDelete: Restrict, map: "ContractStockMinimum_warehouse_fkey")
   equipment   Equipment @relation(fields: [companyId, equipmentId], references: [companyId, id], onDelete: Restrict, map: "ContractStockMinimum_equipment_fkey")
 
-  @@id([companyId, warehouseId, equipmentId])
+  @@id([companyId, warehouseId, equipmentId, size])
 }

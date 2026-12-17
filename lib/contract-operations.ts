@@ -14,7 +14,7 @@ export async function contractPending(tx: Prisma.TransactionClient, companyId: s
     // Pedido antigo sem contrato tem origem desconhecida: pesa em todos os contratos da unidade até o tratamento administrativo.
     tx.equipmentRequest.count({ where: { companyId, OR: [{ contractId: id }, { contractId: null, unitId }],
       status: { in: ["WAITING_CATALOG", "PENDING_APPROVAL", "WAITING_DELIVERY"] } } }),
-    tx.delivery.findMany({ where: { companyId, warehouseId: id, voidedAt: null, receipt: null, receiptClosureReason: null, retirement: null },
+    tx.delivery.findMany({ where: { companyId, warehouseId: id, voidedAt: null, receipt: null, receiptClosureReason: null, retirements: { none: {} } },
       select: { quantity: true, returnedQuantity: true, replacedWithoutReturn: true } }),
     tx.employee.count({ where: { companyId, active: true,
       OR: [{ contractId: id }, { contractLinks: { some: { warehouseId: id } } }] } }),

@@ -13,7 +13,7 @@ import { canAdminister, type AccessScope } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { contractStockWhere, employeesWhere, unitsWhere } from "@/lib/directory";
 import { handlesStock, ownEmployeeId, pendingReceiptWhere, personalDeliveryWhere } from "@/lib/equipment-access";
-import { caText, formatDay, inputDay, plusDays, todayInBrazil } from "@/lib/equipment";
+import { brazilDay, caText, formatDay, inputDay, inUseQuantity, itemsInUse, missingText, plusDays, todayInBrazil } from "@/lib/equipment";
 import { contractNumberLabel, isCompany, personalEquipmentTitle, roles } from "@/lib/organization";
 import { defaultStockMinimum, minimumSourceLabels, requestStockAvailability, stockAlerts, stockBalances, stockDemand } from "@/lib/stock-availability";
 import { personalEquipmentSummary } from "@/lib/personal-equipment-summary";
@@ -246,6 +246,7 @@ const alertCategories = {
 };
 
 type AlertCategory = keyof typeof alertCategories;
+const holderColumns = ["Colaborador", "Lotação", "Em uso", "Recebido em", "Situação", "Ação"];
 type AlertRecord = {
   id: string;
   equipment: string;
@@ -288,27 +289,58 @@ export async function Alerts({ scope, query }: { scope: AccessScope; query: Quer
     })),
     demanda: demand.filter(({ missing }) => missing > 0).map((row) => ({
       ...row, id: `demanda-${row.id}`,
-      status: `Faltam ${row.missing} un.`, tone: "danger",
+      status: missingText(row.missing), tone: "danger",
       detail: `${row.requested} pedidas · ${row.available} disponíveis`, action: orderAction,
     })),
     ca: [],
     lote: [],
   };
+  // Quem está com cada item de CA vencido ou a vencer: entregas com unidades ainda em uso, nas unidades consultadas.
+  const caIds = deadlines.filter(({ kind }) => kind === "ca").map(({ id }) => id);
+  const holders = caIds.length ? itemsInUse(await db.delivery.findMany({
+    where: { equipmentId: { in: caIds }, AND: [unitDeliveryWhere(scope, unit)] },
+    select: {
+      id: true, equipmentId: true, quantity: true, returnedQuantity: true, replacedWithoutReturn: true, conferenceMissing: true,
+      retiredQuantity: true, deliveredAt: true, size: true, contractNumber: true,
+      employee: { select: { name: true, registration: true, active: true, unit: { select: { name: true } } } },
+      stock: { select: { warehouse: { select: { contractNumber: true, active: true, unit: { select: { name: true } } } } } },
+      historicalContract: { select: { contractNumber: true, active: true, unit: { select: { name: true } } } },
+    },
+    orderBy: [{ employee: { name: "asc" } }, { deliveredAt: "desc" }],
+  })) : [];
+  // Lotação: a unidade onde o colaborador está lotado (não a unidade de onde o item saiu).
+  const holderUnit = (row: (typeof holders)[number]) => row.employee.unit.name;
+  const holdersOf = (id: string) => holders.filter(({ equipmentId }) => equipmentId === id);
+  const peopleCount = (rows: typeof holders) => new Set(rows.map(({ employee }) => employee.registration)).size;
+  const peopleText = (count: number) => count === 1 ? "1 colaborador" : `${count} colaboradores`;
+  const holderLink = (id: string) => root + params({ tipo: category === "todos" ? "" : category, unidade: unit, item: id }) + "#quem-tem";
   for (const row of deadlines) {
     const { label, tone } = deadlineStatus(row, today, thresholds);
+    const withItem = row.kind === "ca" ? holdersOf(row.id) : [];
+    const people = peopleCount(withItem);
+    const unitsInUse = [...new Set(withItem.map(holderUnit))];
     records[row.kind].push({
       ...row, id: `${row.kind}-${row.id}`, status: label, tone,
+      ...(row.kind === "ca" && { unit: unitsInUse.length > 2 ? `${unitsInUse.length} unidades` : unitsInUse.join(", ") }),
       detail: <><time dateTime={inputDay(row.due)}>{formatDay(row.due)}</time>
-        <small>{row.kind === "ca" ? "Validade do CA" : `Validade do produto · ${row.reference ? `Contrato ${row.reference}` : "Contrato não informado"}`}</small></>,
-      // Sem atalho por linha: todas levariam ao mesmo relatório do botão "Relatório de vencimentos" no topo.
+        <small>{row.kind === "ca" ? "Validade do CA" : `Validade do produto · ${row.reference ? `Contrato ${row.reference}` : "Contrato não informado"}`}</small>
+        {row.kind === "ca" && <small>{people ? `Em uso por ${peopleText(people)}` : "Ninguém está com este item"}</small>}</>,
+      // Validade do produto: sem atalho por linha, todas levariam ao mesmo relatório do botão "Relatório de vencimentos" no topo.
+      ...(people > 0 && { action: { href: holderLink(row.id), label: `Ver quem tem (${people})` } }),
     });
   }
+  const selected = typeof query.item === "string" ? deadlines.find((row) => row.kind === "ca" && row.id === query.item) : undefined;
+  const selectedHolders = selected ? holdersOf(selected.id) : [];
+  // Uma linha por colaborador (ele pode ter recebido o item em várias entregas).
+  const holderPeople = [...Map.groupBy(selectedHolders, ({ employee }) => employee.registration).values()];
+  const selectedExpired = Boolean(selected && selected.due < today);
+  const closeHolders = root + params({ tipo: category === "todos" ? "" : category, unidade: unit });
   const all = [...records.estoque, ...records.demanda, ...records.ca, ...records.lote];
   const visible = category === "todos" ? all : records[category];
   const counts = { todos: all, ...records };
   // A coluna "Ação" só aparece quando alguma linha tem para onde ir (validades usam o botão do topo).
   const withAction = visible.some(({ action }) => action);
-  const columns = ["Situação", "Equipamento", "CA", category === "estoque" ? "Unidade e contrato" : "Unidade", category === "estoque" ? "Saldo / mínimo" : "Saldo / prazo",
+  const columns = ["Situação", "Equipamento", "CA", category === "estoque" ? "Unidade e contrato" : category === "ca" ? "Lotação" : "Unidade", category === "estoque" ? "Saldo / mínimo" : "Saldo / prazo",
     ...(withAction ? ["Ação"] : [])];
   const stockTone = records.estoque.some(({ tone }) => tone === "danger") ? "danger" : "warning";
   const descriptions = {
@@ -360,6 +392,63 @@ export async function Alerts({ scope, query }: { scope: AccessScope; query: Quer
         </div> : <p className="empty">{category === "todos" ? "Nenhum alerta identificado nas unidades consultadas." : "Nenhum alerta identificado nesta categoria."}</p>}
         <footer>Estoque mínimo por contrato: específico do contrato, senão o geral do item na unidade, senão o padrão de {defaultStockMinimum} unidades. A ausência de alertas de validade, por si só, não comprova regularidade.</footer>
       </section>
+      {selected && <section className="panel holders" id="quem-tem" aria-labelledby="quem-tem-titulo">
+        <header className="panel-heading">
+          <h2 id="quem-tem-titulo">Quem está com {selected.equipment}</h2>
+          <Link className="text-action" href={closeHolders} scroll={false}>Fechar</Link>
+        </header>
+        <div className="holders-summary">
+          <p><strong>CA {selected.certificate} {selectedExpired ? "venceu" : "vence"} em {formatDay(selected.due)}.</strong>{" "}
+            {peopleText(peopleCount(selectedHolders))} com o item em uso{unit ? " nesta unidade" : ""}.</p>
+        </div>
+        {selectedHolders.length ? <div className="table-scroll records-mobile-cards" role="region" aria-label={`Colaboradores com ${selected.equipment}`} tabIndex={0}>
+          <table role="table">
+            <thead role="rowgroup"><tr role="row">{holderColumns.map((label) => <th scope="col" role="columnheader" key={label}>{label}</th>)}</tr></thead>
+            <tbody role="rowgroup">{holderPeople.map((rows) => {
+              const [first] = rows;
+              const contracts = [...new Set(rows.map((row) => row.contractNumber ?? (row.stock?.warehouse ?? row.historicalContract)?.contractNumber ?? "Contrato não informado"))];
+              const sizes = [...new Set(rows.map(({ size }) => size).filter(Boolean))];
+              const dates = rows.map(({ deliveredAt }) => deliveredAt).sort((a, b) => a.getTime() - b.getTime());
+              const late = rows.filter((row) => brazilDay(row.deliveredAt) > selected.due).length;
+              const single = rows.length === 1 && (first.stock?.warehouse ?? first.historicalContract)?.active !== false;
+              const cells = [
+                <><strong>{first.employee.name}</strong><small>Matrícula {first.employee.registration}{!first.employee.active && " · Inativo"}</small></>,
+                <>{holderUnit(first)}<small>{contracts.join(", ")}</small></>,
+                <>{rows.reduce((sum, row) => sum + inUseQuantity(row), 0)} un.{sizes.length > 0 && <small>Tam. {sizes.join(", ")}</small>}</>,
+                rows.length === 1 ? formatDay(first.deliveredAt) :
+                  <>{formatDay(dates[0])} a {formatDay(dates.at(-1)!)}<small>{rows.length} entregas</small></>,
+                late ? <span className="badge deadline-danger">{rows.length === 1 ? "Recebeu com o CA vencido" :
+                  `${late} de ${rows.length} entregas com o CA vencido`}</span> : <span className="badge">Recebeu com o CA válido</span>,
+                <span className="operation-actions">
+                  <Link className="text-action" href={`${base}/entregas?q=${encodeURIComponent(first.employee.registration)}`}>Ver entregas</Link>
+                  {handlesStock(scope) && single && <Link className="text-action"
+                    href={`${base}/entregas?devolver=${encodeURIComponent(first.id)}&voltar=${encodeURIComponent(holderLink(selected.id))}`}>Registrar devolução</Link>}
+                </span>,
+              ];
+              return <tr role="row" key={first.employee.registration}>{cells.map((cell, index) => <td role="cell" key={holderColumns[index]}>
+                <span className="records-mobile-label" aria-hidden="true">{holderColumns[index]}</span><div>{cell}</div>
+              </td>)}</tr>;
+            })}</tbody>
+          </table>
+        </div> : <p className="empty">Ninguém está com este item nas unidades consultadas.</p>}
+        <div className="holders-guide">
+          <h3>O que fazer</h3>
+          {selectedExpired ? <ol>
+            <li><strong>Recebeu antes do vencimento:</strong> em regra, pode continuar usando enquanto o item estiver em bom estado e dentro da vida útil.
+              O vencimento do CA impede novas compras e entregas, e o sistema já bloqueia essas entregas.</li>
+            <li><strong>Recebeu depois do vencimento</strong> (em vermelho na lista): substitua por um item com CA válido o quanto antes.</li>
+            <li><strong>Desgaste, dano ou fim da vida útil:</strong> a troca já deve ser feita com um item de CA válido. O colaborador pode pedir pelo
+              “Retirar de uso” ou “Precisa de troca” em Meus EPIs.</li>
+            <li><strong>O fabricante renovou o CA?</strong> Atualize a validade no cadastro do item. O alerta some e as entregas voltam a ser liberadas.</li>
+          </ol> : <ol>
+            <li>Até o vencimento, nada muda para quem já está com o item.</li>
+            <li>Peça ao fornecedor o CA renovado ou escolha um item substituto antes da data. Depois dela, o sistema bloqueia novas entradas e entregas.</li>
+            <li>Quando o CA for renovado, atualize a validade no cadastro do item.</li>
+          </ol>}
+          <p className="holders-note">Confirme o procedimento com o técnico de segurança do trabalho da empresa.
+            {canAdminister(scope) && <> <Link className="text-action" href={`${base}/epis?edit=${encodeURIComponent(selected.id)}`}>Abrir o cadastro do item</Link></>}</p>
+        </div>
+      </section>}
     </>}
 
     {canAdminister(scope) && <details className="panel editor deadline-settings">
@@ -391,8 +480,10 @@ function ReportTable({ data, label, sheet = false, origin = "" }: {
   data: Awaited<ReturnType<typeof reportRows>>; label: string; sheet?: boolean; origin?: string;
 }) {
   if (!data.rows.length) return <p className="empty">Nenhum registro para estes filtros.</p>;
-  return <div className="table-scroll" role="region" tabIndex={0} aria-label={`Tabela de ${label}`}>
-    <table className="report-table" aria-label={label}>
+  // Na tela, cada linha vira um cartão no celular; a ficha impressa continua em tabela.
+  const cards = !sheet;
+  return <div className={`table-scroll${cards ? " records-mobile-cards" : ""}`} role="region" tabIndex={0} aria-label={`Tabela de ${label}`}>
+    <table className="report-table" aria-label={label} role={cards ? "table" : undefined}>
       <thead><tr>{data.columns.map((column) => {
         const lines = reportColumnLines[column];
         return <th key={column} scope="col" data-column={column}>
@@ -402,12 +493,13 @@ function ReportTable({ data, label, sheet = false, origin = "" }: {
       <tbody>{(sheet ? data.rows : data.rows.slice(0, 200)).map((row, index) => <tr key={index}>{row.map((cell, position) => {
         const column = data.columns[position];
         return <td key={column} data-column={column} className={reportCompactColumns.has(column) ? "report-compact-value" : undefined}>
-          {typeof cell === "object" ? "href" in cell ? cell.code ? <Link className="acceptance-mark" href={cell.href}>
+          {(() => { const content = typeof cell === "object" ? "href" in cell ? cell.code ? <Link className="acceptance-mark" href={cell.href}>
             {origin && <QrCode value={origin + cell.href} label={`QR code do aceite ${cell.code}`} />}
             <span><strong>Aceito eletronicamente</strong><span>{cell.acceptedAt}</span><span>Código: <strong>{cell.code}</strong></span></span>
           </Link> : <Link className="text-action receipt-code" href={cell.href}>{cell.label}</Link> :
             <><strong>{cell.name}</strong><small>Matrícula {cell.registration}</small></> :
-            cell === "" && !sheet ? "—" : cell}
+            cell === "" && !sheet ? "—" : cell;
+            return cards ? <div>{content}</div> : content; })()}
         </td>;
       })}</tr>)}</tbody>
     </table>
@@ -443,22 +535,25 @@ export async function Reports({ scope, query }: { scope: AccessScope; query: Que
   return <>
     <PageHeading title="Relatórios" action={data ? <a className="button primary" href={download}>Exportar CSV</a> :
       sheet && <PrintReportActions />} />
-    <form action={base} className="filters report-filters">
+    <form action={base} className="filter-bar report-filters">
       <ReportTypeSelect key={individual ? individualReport : kind} selected={individual ? individualReport : kind}
         options={[...Object.entries(reportLabels), [individualReport, individualReportLabel]]} individual={individualReport} />
       <UnitSelect units={units} selected={unit} />
       <ContractSelect contracts={contractOptions} selected={contract?.id ?? ""} />
-      <label className="field">Data inicial<input name="inicio" type="date" defaultValue={begin && inputDay(begin)} /></label>
-      <label className="field">Data final<input name="fim" type="date" defaultValue={end && inputDay(end)} /></label>
+      {(individual || kind !== "compras") && <>
+        <label className="field">Data inicial<input name="inicio" type="date" defaultValue={begin && inputDay(begin)} /></label>
+        <label className="field">Data final<input name="fim" type="date" defaultValue={end && inputDay(end)} /></label>
+      </>}
       {individual && <label className="field">Colaborador<select key={employee?.id ?? unit} name="colaborador" defaultValue={employee?.id ?? ""}>
         <option value="">Selecione um colaborador</option>
         {people.map((person) => <option key={person.id} value={person.id}>{person.name} · {person.registration}</option>)}
       </select></label>}
-      <button className="button" type="submit">{individual ? "Gerar ficha" : "Aplicar filtros"}</button>
+      <div className="filter-actions"><button className="button" type="submit">{individual ? "Gerar ficha" : "Filtrar"}</button></div>
     </form>
     {error && <p className="feedback error" role="alert">{error}</p>}
     {!individual && kind === "pendencias" && <p className="report-hint">Solicitações em aberto e recebimentos a confirmar.</p>}
     {!individual && kind === "vencimentos" && <p className="report-hint">Sem data final, o relatório usa a janela de alerta da empresa.</p>}
+    {!individual && kind === "compras" && <p className="report-hint">Pedidos aguardando entrega mais o que falta para o estoque mínimo, por contrato, item e tamanho. A coluna Comprar já desconta o que há em estoque.</p>}
     {data && <section className="panel" aria-label={reportLabels[kind]}>
       <p className="report-count">{data.rows.length} {data.rows.length === 1 ? "registro" : "registros"}
         {data.rows.length > 200 && " · A tela exibe os primeiros 200. O CSV inclui todos os resultados."}</p>

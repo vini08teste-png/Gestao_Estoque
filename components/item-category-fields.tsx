@@ -3,6 +3,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { ItemCategory } from "@/generated/prisma/enums";
 import { measureUnits } from "@/lib/measure-units";
+import { sizeGridKeys, sizeGrids } from "@/lib/sizes";
 
 type Certificate = { name: string; manufacturer: string; reference: string; expires: string; status: string };
 const displayDay = (value: string) => value.split("-").reverse().join("/");
@@ -11,7 +12,7 @@ const caDigits = (value: string) => value.replace(/\D/g, "").slice(0, 10);
 const todayInput = () => new Intl.DateTimeFormat("fr-CA", { timeZone: "America/Sao_Paulo" }).format(new Date());
 
 export function ItemCategoryFields({ companyId, initial, certificate, expires, name, makerModel, measureUnit = "UN", reusable = false,
-  itemId, takenCertificates = [] }: {
+  itemId, takenCertificates = [], sizeGrid = "" }: {
   companyId: string;
   initial: ItemCategory;
   certificate?: string;
@@ -25,6 +26,8 @@ export function ItemCategoryFields({ companyId, initial, certificate, expires, n
   itemId?: string;
   /** CAs já usados por outros itens, para avisar repetição. */
   takenCertificates?: { id: string; name: string; certificate: string }[];
+  /** Grade de tamanhos do item ("" = sem tamanho). */
+  sizeGrid?: string;
 }) {
   const [category, setCategory] = useState(initial);
   const [caValue, setCaValue] = useState(certificate ?? "");
@@ -129,6 +132,7 @@ export function ItemCategoryFields({ companyId, initial, certificate, expires, n
             onBlur={({ currentTarget }) => { currentTarget.value = caDigits(currentTarget.value); }} required />
           <button type="button" className="button" disabled={pending} onClick={consult}>{pending ? "Consultando…" : "Consultar CA"}</button>
         </div>
+        <small id={`${fieldId}-ca-help`}>Somente números. Se colar &quot;CA 12.345&quot;, fica &quot;12345&quot;.</small>
       </div>
       {message && <p className="feedback error ca-catalog-results" role="alert">{message}</p>}
       {lookup && <div className="ca-catalog-results">
@@ -143,7 +147,6 @@ export function ItemCategoryFields({ companyId, initial, certificate, expires, n
           </li>)}
         </ul>
       </div>}
-      <small id={`${fieldId}-ca-help`} className="item-rule-note">Somente números. Se colar "CA 12.345", fica "12345".</small>
       <label className="field">Validade do CA<input ref={expiryInput} name="caExpiresAt" type="date" defaultValue={expires} required
         onChange={(event) => setExpiryValue(event.target.value)} /></label>
       {/* Avisos (não bloqueiam o cadastro): CA vencido e CA já usado em outro item. */}
@@ -162,5 +165,9 @@ export function ItemCategoryFields({ companyId, initial, certificate, expires, n
     <label className="field">Unidade de medida<select name="measureUnit" defaultValue={measureUnit}>
       {Object.entries(measureUnits).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
     </select></label>
+    <label className="field">Tamanhos<select name="sizeGrid" defaultValue={sizeGrid} aria-describedby={`${fieldId}-size-help`}>
+      <option value="">Sem tamanho</option>
+      {sizeGridKeys.map((grid) => <option key={grid} value={grid}>{sizeGrids[grid].label}: {sizeGrids[grid].sizes[0]} a {sizeGrids[grid].sizes.at(-1)}</option>)}
+    </select><small id={`${fieldId}-size-help`}>Com tamanho, o estoque, os pedidos e as entregas ficam separados por tamanho.</small></label>
   </>;
 }

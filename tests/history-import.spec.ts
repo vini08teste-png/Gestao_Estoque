@@ -58,7 +58,7 @@ test("manutenção exige conta dedicada e importa fichas sem duplicar entregas",
     const created = records.find(({ employee }) => employee.registration === registration);
     expect(created).toMatchObject({ quantity: 2, lotId: null, warehouseId: null, movements: [],
       contractNumber: scenario.warehouse.contractNumber, receipt: { historical: true, verificationCode: null },
-      employee: { name: personName, unitId: scenario.unit.id, contractId: scenario.warehouse.id } });
+      employee: { name: personName.toLocaleUpperCase("pt-BR"), unitId: scenario.unit.id, contractId: scenario.warehouse.id } });
     await page.getByRole("button", { name: "Gerar prévia" }).click();
     await expect(page.getByText("Entrega idêntica já registrada ou repetida no arquivo.")).toHaveCount(2);
     await expect(page.getByRole("button", { name: "Confirmar importação" })).toHaveCount(0);

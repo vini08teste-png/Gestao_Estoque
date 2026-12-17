@@ -14,6 +14,7 @@ import { PageHeading as Heading } from "@/components/ui/page-heading";
 import { sections, Workspace, type Section } from "@/components/workspace";
 import { ItemShowcase } from "@/components/item-showcase";
 import { AuditLog } from "@/components/audit-page";
+import { MySizes, sizesSummary } from "@/components/employee-sizes";
 import { canAdminister, requireScope, type AccessScope } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { canAddEmployees, canGrantSupervisorAccess, contractIdentity, contractStockWhere, employeeContractsWhere, employeeContractLinksSelect, employeeHasDependencies, employeeRemovalSelect, employeesWhere, managedContracts, unitsWhere } from "@/lib/directory";
@@ -69,6 +70,8 @@ function TextField({ label, name, value, max = 120, upper = false }: { label: st
 }
 
 async function Units({ scope, edit }: { scope: AccessScope; edit: string }) {
+  // Unidades não estão no menu do colaborador: a URL direta também não abre.
+  if (scope.role === "EMPLOYEE") notFound();
   const where = unitsWhere(scope);
   const units = await db.unit.findMany({ where, orderBy: { name: "asc" } });
   const admin = canAdminister(scope);
@@ -208,6 +211,7 @@ async function Employees({ scope, edit, supervisorAccess, query, status, filters
                   openRequests={Object.fromEntries(openRequests.map(({ contractId, _count }) => [contractId ?? withoutContractKey, _count]))} />
                 <TextField name="jobTitle" label="Função" value={current?.jobTitle} />
               </div>
+              {current && <p className="report-hint">Medidas (informadas pelo colaborador): {sizesSummary(current) || "não informadas"}.</p>}
               <ActiveField active={current?.active} />
             </ActionForm>
           ) : <p className="empty">Nenhuma unidade está disponível para este cadastro. {admin && <Link className="text-action" href={`/${companyId}/unidades?edit=novo`}>Cadastrar unidade</Link>}</p>}
@@ -283,6 +287,7 @@ async function Employees({ scope, edit, supervisorAccess, query, status, filters
                 <Link className="text-action" href={`${base}?encarregado=${encodeURIComponent(person.id)}`}>Gerenciar responsabilidade operacional</Link>}
             </RowActions>
           </div>] : [])])} />}
+      {scope.role === "EMPLOYEE" && <MySizes scope={scope} />}
     </>
   );
 }
@@ -389,7 +394,7 @@ async function Users({ scope, edit, viewerId, profile, employeeId, remove, remov
           <option value="">Todos os perfis</option>{Object.entries(roles).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
         </select></label><button className="button" type="submit">Filtrar</button>
       </form>
-      <Table label="Acessos e perfis" columns={["Nome", "E-mail de login", "Perfil", "Unidades", "Situação", "Ações"]}
+      <Table label="Acessos e perfis" mobile columns={["Nome", "E-mail de login", "Perfil", "Unidades", "Situação", "Ações"]}
         rows={users.map((user) => [user.userId, user.name, user.user.email, roles[user.role],
           user.allUnits ? "Todas" : user.role === "EMPLOYEE" || user.role === "SUPERVISOR" ? user.employee?.unit.name ?? "—" :
             (user.units.map(({ unit }) => unit.name).sort().join(", ") || "—"),
@@ -470,7 +475,7 @@ export default async function CompanyPage({ params, searchParams }: {
       profile={typeof search.perfil === "string" && Object.hasOwn(roles, search.perfil) ? search.perfil as Role : undefined}
       employeeId={typeof search.colaborador === "string" ? search.colaborador : ""} />,
     empresa: <Company scope={scope} feedback={typeof search.termo === "string" ? search.termo : ""} />,
-    epis: <Catalog scope={scope} edit={edit} />,
+    epis: <Catalog scope={scope} edit={edit} saved={search.salvo === "1"} />,
     contratos: <Inventory scope={scope} viewerId={viewer.id} operation="" contractsOnly feedback={search.reativado === "1" ? "Contrato reativado." : ""} />,
     estoque: <Inventory scope={scope} viewerId={viewer.id} query={search} operation={typeof search.acao === "string" ? search.acao : ""} registered={search.entrada === "1"}
       lotId={typeof search.lote === "string" ? search.lote : ""} feedback={search.encerrado === "1" ? "Contrato encerrado." : search.alterado === "1" ? "Quantidade ajustada." : ""}
@@ -480,14 +485,15 @@ export default async function CompanyPage({ params, searchParams }: {
       remove={typeof search.apagar === "string" ? search.apagar : ""}
       employeeId={(edit === "novo" || edit === "ficha" || search.registrada === "ficha") && typeof search.colaborador === "string" ? search.colaborador : ""}
       requestId={typeof search.solicitacao === "string" ? search.solicitacao : ""}
-      registered={typeof search.registrada === "string" && ["ficha", "1", "editada", "apagada"].includes(search.registrada) ? search.registrada : ""} />,
+      registered={typeof search.registrada === "string" && ["ficha", "1", "editada", "apagada", "devolvida"].includes(search.registrada) ? search.registrada : ""} />,
     solicitacoes: <Requests scope={scope} edit={edit} status={typeof search.status === "string" ? search.status : ""}
       queue={typeof search.fila === "string" ? search.fila : ""} sent={search.enviada === "1"}
       contract={typeof search.contrato === "string" ? search.contrato.slice(0, 120) : ""}
       unit={typeof search.unidade === "string" ? search.unidade.slice(0, 120) : ""}
       treatment={typeof search.tratamento === "string" ? search.tratamento : ""}
       cancelled={typeof search.cancelados === "string" && /^\d{1,5}$/.test(search.cancelados) ? Number(search.cancelados) : 0} />,
-    "meus-epis": <Deliveries scope={scope} create={false} requestId="" registered="" personal retired={search.retirado === "1"} refused={search.naoconfirmado === "1"} />,
+    "meus-epis": <Deliveries scope={scope} create={false} requestId="" registered="" personal retired={search.retirado === "1"} refused={search.naoconfirmado === "1"}
+      confirmed={Math.min(200, Math.max(0, Math.floor(Number(search.confirmado)) || 0))} />,
     "minhas-solicitacoes": <Requests scope={scope} edit={edit} status={typeof search.status === "string" ? search.status : ""}
       sent={search.enviada === "1"} personal item={typeof search.item === "string" ? search.item.slice(0, 120) : ""} />,
     catalogo: <ItemShowcase scope={scope} query={query} />,

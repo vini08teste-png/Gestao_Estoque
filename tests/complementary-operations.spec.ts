@@ -86,9 +86,12 @@ test("item aguardando confirmação tem só Confirmar e Não confirmar, e Não c
     await expect(page.getByRole("status")).toContainText("Recebimento não confirmado");
     await expect(card).toHaveCount(0);
     await expect(page.locator(".personal-retired-card").filter({ hasText: s.uniform.item.name })).toBeVisible();
-    const saved = await db.delivery.findUniqueOrThrow({ where: { companyId_id: { companyId, id: pendingId } }, include: { receipt: true, retirement: true } });
+    const saved = await db.delivery.findUniqueOrThrow({ where: { companyId_id: { companyId, id: pendingId } }, include: { receipt: true, retirements: true } });
     expect(saved.receipt).toBeNull();
-    expect(saved.retirement).toMatchObject({ reason: "OTHER", note: "Não recebi este item." });
+    // "Não confirmar" vale para a entrega inteira.
+    expect(saved.retiredQuantity).toBe(1);
+    expect(saved.retirements).toHaveLength(1);
+    expect(saved.retirements[0]).toMatchObject({ reason: "OTHER", note: "Não recebi este item.", quantity: 1 });
   } finally { await db.$disconnect(); }
 });
 

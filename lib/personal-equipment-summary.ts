@@ -3,7 +3,8 @@ import type { AccessScope } from "./auth";
 import { db } from "./db";
 import { employeeContractsWhere } from "./directory";
 import { personalDeliveryWhere } from "./equipment-access";
-import { expectedByRole, itemsInUse, remainingItemQuantity } from "./equipment";
+import { expectedByRole, inUseQuantity, itemsInUse } from "./equipment";
+import { withSize } from "./sizes";
 
 export async function personalEquipmentSummary(scope: AccessScope) {
   if (!scope.employee) return null;
@@ -11,10 +12,10 @@ export async function personalEquipmentSummary(scope: AccessScope) {
   const [employee, contracts, deliveries] = await Promise.all([
     db.employee.findUnique({ where: { companyId_id: { companyId, id: scope.employee.id } }, select: { jobTitle: true, unitId: true } }),
     db.warehouse.findMany({ where: { companyId, ...employeeContractsWhere(scope.employee), active: true, unit: { active: true } }, select: { unitId: true } }),
-    db.delivery.findMany({ where: { ...personalDeliveryWhere(scope), retirement: null }, select: {
+    db.delivery.findMany({ where: personalDeliveryWhere(scope), select: {
       equipmentId: true, quantity: true, returnedQuantity: true, replacedWithoutReturn: true, conferenceMissing: true, receiptClosureReason: true,
       id: true, equipment: { select: { name: true, certificate: true } }, warehouseId: true,
-      receipt: { select: { deliveryId: true } }, retirement: { select: { deliveryId: true } },
+      receipt: { select: { deliveryId: true } }, retiredQuantity: true, size: true,
     }, orderBy: [{ deliveredAt: "desc" }, { id: "desc" }] }),
   ]);
   if (!employee) return null;
@@ -29,8 +30,8 @@ export async function personalEquipmentSummary(scope: AccessScope) {
   for (const row of itemsInUse(deliveries)) {
     if (row.receiptClosureReason) continue;
     const balance = !row.receipt && row.warehouseId ? pending : used;
-    balance.set(row.equipmentId, (balance.get(row.equipmentId) ?? 0) + remainingItemQuantity(row));
-    if (balance === used && !equipmentInUse.has(row.equipmentId)) equipmentInUse.set(row.equipmentId, { id: row.id, name: row.equipment.name, certificate: row.equipment.certificate });
+    balance.set(row.equipmentId, (balance.get(row.equipmentId) ?? 0) + inUseQuantity(row));
+    if (balance === used && !equipmentInUse.has(row.equipmentId)) equipmentInUse.set(row.equipmentId, { id: row.id, name: withSize(row.equipment.name, row.size), certificate: row.equipment.certificate });
   }
   const applicable = expectedByRole(rules, employee.jobTitle);
   // Faltante: o que a regra espera e não está coberto por itens em uso ou recebimentos a confirmar.

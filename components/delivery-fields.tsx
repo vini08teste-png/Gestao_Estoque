@@ -5,11 +5,14 @@ import { DeliveryProofField } from "@/components/delivery-proof-field";
 import { EquipmentPicker } from "@/components/equipment-picker";
 import { deliveryMaxPastDays } from "@/lib/equipment";
 import { contractNumberLabel, stockContractLabel } from "@/lib/organization";
+import { ItemSizeSelect } from "@/components/sized-quantity-field";
+import { employeeSizeFor, sizeRank, type EmployeeSizes } from "@/lib/sizes";
 
-type Person = { id: string; name: string; unitId: string; contractId: string | null; unit: { name: string }; contractLinks: { warehouseId: string }[] };
+type Person = { id: string; name: string; unitId: string; contractId: string | null; unit: { name: string }; contractLinks: { warehouseId: string }[] } & Partial<EmployeeSizes>;
 type Warehouse = { id: string; name: string; contractNumber: string | null; unitId: string };
-type Item = { id: string; name: string; certificate?: string | null; caExpiredOn?: string | null };
-type StockOption = { warehouseId: string; item: Item; quantity: number };
+type Item = { id: string; name: string; certificate?: string | null; caExpiredOn?: string | null; sizeGrid?: string };
+/** sizes: saldo por tamanho (item com grade). */
+type StockOption = { warehouseId: string; item: Item; quantity: number; sizes?: Record<string, number> };
 
 export function DeliveryFields({ companyId, people, warehouses, stocks, items, today, earliest, request, paper, employeeId, requireLinkedContract }: {
   companyId: string;
@@ -20,7 +23,8 @@ export function DeliveryFields({ companyId, people, warehouses, stocks, items, t
   today: string;
   // Data mais antiga aceita numa entrega do dia a dia; entregas antigas vão por "Registrar entregas anteriores".
   earliest?: string;
-  request?: { name: string; equipment: string; caExpiredOn?: string | null; quantity: number; unitId: string; minDate: string;
+  /** needsSize: pedido antigo, aberto antes de o item ter tamanhos — o responsável escolhe o tamanho. */
+  request?: { name: string; equipment: string; caExpiredOn?: string | null; quantity: number; unitId: string; minDate: string; needsSize?: boolean;
     itemReturn?: { equipment: string; earliest: string; recordedDate?: string; exception?: string; reusable?: boolean; reusableNote?: string } };
   paper: boolean;
   employeeId: string;
@@ -29,6 +33,7 @@ export function DeliveryFields({ companyId, people, warehouses, stocks, items, t
   const [person, setPerson] = useState(employeeId || (people.length === 1 ? people[0].id : ""));
   const [selectedWarehouse, setWarehouse] = useState("");
   const [selectedItem, setItem] = useState("");
+  const [selectedSize, setSize] = useState<string | null>(null);
   const [originalDate, setOriginalDate] = useState("");
   // Mantido entre registros de "Salvar e continuar", como a data, para lançar várias fichas do mesmo contrato.
   const [paperContract, setPaperContract] = useState("");
@@ -49,7 +54,13 @@ export function DeliveryFields({ companyId, people, warehouses, stocks, items, t
   const warehouseStock = stocks.filter(({ warehouseId }) => warehouseId === warehouse);
   const itemOptions = warehouseStock.map(({ item }) => item);
   const itemId = selectedItem || (itemOptions.length === 1 ? itemOptions[0].id : "");
-  const quantityAvailable = warehouseStock.find(({ item }) => item.id === itemId)?.quantity;
+  const chosenStock = warehouseStock.find(({ item }) => item.id === itemId);
+  // Item com tamanho: escolhe o tamanho (vem a medida do colaborador, se houver saldo dela) e o saldo passa a ser o do tamanho.
+  const sizeOptions = chosenStock?.item.sizeGrid ? Object.entries(chosenStock.sizes ?? {}).filter(([, quantity]) => quantity > 0)
+    .sort(([a], [b]) => sizeRank(chosenStock.item.sizeGrid, a) - sizeRank(chosenStock.item.sizeGrid, b)) : [];
+  const personSize = employeeSizeFor(chosenStock?.item.sizeGrid, recipient);
+  const size = selectedSize ?? (sizeOptions.some(([value]) => value === personSize) ? personSize : sizeOptions.length === 1 ? sizeOptions[0][0] : "");
+  const quantityAvailable = chosenStock?.item.sizeGrid ? (size ? chosenStock.sizes?.[size] : undefined) : chosenStock?.quantity;
   // CA vencido: a entrega é permitida (estoque comprado enquanto o CA valia), mas com aviso.
   const caExpiredOn = request ? request.caExpiredOn : warehouseStock.find(({ item }) => item.id === itemId)?.item.caExpiredOn;
   const caWarning = caExpiredOn && <p className="feedback warning" role="note">
@@ -68,7 +79,7 @@ export function DeliveryFields({ companyId, people, warehouses, stocks, items, t
     ) : (
       <div className="field">
         <label htmlFor={personFieldId}>Colaborador</label>
-        <select id={personFieldId} name="employee" value={person} onChange={(event) => { setPerson(event.target.value); setWarehouse(""); setItem(""); }} required>
+        <select id={personFieldId} name="employee" value={person} onChange={(event) => { setPerson(event.target.value); setWarehouse(""); setItem(""); setSize(null); }} required>
           <option value="">Selecione o colaborador</option>
           {people.map(({ id, name, unit }) => <option value={id} key={id}>{name} · {unit.name}</option>)}
         </select>
@@ -76,7 +87,7 @@ export function DeliveryFields({ companyId, people, warehouses, stocks, items, t
     )}
     {!paper && <div className="field">
       <label htmlFor={warehouseFieldId}>{contractNumberLabel}</label>
-      <select id={warehouseFieldId} name="warehouse" value={warehouse} onChange={(event) => { setWarehouse(event.target.value); setItem(""); }}
+      <select id={warehouseFieldId} name="warehouse" value={warehouse} onChange={(event) => { setWarehouse(event.target.value); setItem(""); setSize(null); }}
         aria-describedby={emptyWarehouse ? warehouseFieldId + "-help" : undefined} required disabled={!unit}>
         <option value="" disabled>{!unit ? "Selecione primeiro o colaborador" : unitWarehouses.length ? "Selecione o contrato" : "Nenhum contrato ativo nesta unidade"}</option>
         {unitWarehouses.map((entry) => <option value={entry.id} key={entry.id}
@@ -91,13 +102,26 @@ export function DeliveryFields({ companyId, people, warehouses, stocks, items, t
       <small>Informe o número de um contrato cadastrado, mesmo que já esteja encerrado.</small></label>}
     {paper ? <EquipmentPicker companyId={companyId} items={items} /> : !request && <div className="field">
       <label htmlFor={itemFieldId}>Item</label>
-      <select id={itemFieldId} name="equipment" value={itemId} onChange={(event) => setItem(event.target.value)}
+      <select id={itemFieldId} name="equipment" value={itemId} onChange={(event) => { setItem(event.target.value); setSize(null); }}
         aria-describedby={quantityAvailable === undefined ? undefined : itemFieldId + "-help"} required disabled={!warehouse}>
         <option value="" disabled>{!warehouse ? "Selecione primeiro o contrato" : itemOptions.length ? "Selecione o EPI ou uniforme" : "Nenhum item disponível"}</option>
         {itemOptions.map(({ id, name, certificate }) => <option value={id} key={id}>{name}{certificate ? ` · CA ${certificate}` : ""}</option>)}
       </select>
-      {quantityAvailable !== undefined && <small id={itemFieldId + "-help"}>Saldo disponível neste contrato: {quantityAvailable} un.</small>}
+      {quantityAvailable !== undefined && !chosenStock?.item.sizeGrid && <small id={itemFieldId + "-help"}>Saldo disponível neste contrato: {quantityAvailable} un.</small>}
     </div>}
+    {!paper && (!request || request.needsSize) && chosenStock?.item.sizeGrid && <label className="field">Tamanho
+      <select name="size" value={size} onChange={(event) => setSize(event.target.value)} required>
+        <option value="" disabled>{sizeOptions.length ? "Selecione o tamanho" : "Nenhum tamanho com saldo"}</option>
+        {sizeOptions.map(([value, quantity]) => <option key={value} value={value}>{value} · {quantity} un.</option>)}
+      </select>
+      {!(personSize && size && size !== personSize) && <small>{personSize ? sizeOptions.some(([value]) => value === personSize) ? `Medida do colaborador: ${personSize}.` :
+        `Medida do colaborador: ${personSize} — sem saldo deste tamanho no contrato.` : "O colaborador ainda não informou esta medida."}</small>}
+    </label>}
+    {!paper && personSize && size && size !== personSize && <p className="feedback warning" role="note">
+      <strong>O colaborador veste {personSize}.</strong> Você escolheu {size}: confira antes de entregar.
+    </p>}
+    {paper && <ItemSizeSelect grids={Object.fromEntries(items.flatMap(({ id, sizeGrid }) => sizeGrid ? [[id, sizeGrid]] : []))}
+      person={recipient} hint={recipient ? "Vem a medida do colaborador, quando informada." : undefined} />}
     {!paper && caWarning}
     <div className="form-grid">
       {!request && <label className="field">Quantidade<input name="quantity" type="number" min={1}

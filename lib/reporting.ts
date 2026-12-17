@@ -8,6 +8,8 @@ import { operationalDeliveryWhere, ownEmployeeId, pendingReceiptWhere, personalD
 import { administrativelyClosedReceipt, brazilDay, caText, formatDay, plusDays, requestLabels, todayInBrazil } from "@/lib/equipment";
 import { contractNumberLabel } from "@/lib/organization";
 import { historicalReceiptLabel, receiptSignaturePath } from "@/lib/receipt-signature";
+import { withSize } from "@/lib/sizes";
+import { stockAlerts, stockDemand } from "@/lib/stock-availability";
 
 export const alertLabels = {
   ca: "Validade do CA",
@@ -18,6 +20,7 @@ export const reportLabels = {
   entregas: "Entregas",
   pendencias: "Pendências",
   vencimentos: "Vencimentos",
+  compras: "O que comprar",
 };
 export const individualReport = "ficha";
 export const individualReportLabel = "Ficha individual de EPI";
@@ -155,7 +158,7 @@ export async function listDeadlines(scope: AccessScope, {
       select: {
         warehouseId: true, lotId: true,
         warehouse: { select: { contractNumber: true, unit: { select: { name: true } } } },
-        lot: { select: { expiresAt: true, equipment: { select: { name: true, certificate: true } } } },
+        lot: { select: { expiresAt: true, size: true, equipment: { select: { name: true, certificate: true } } } },
       },
     }) : [],
   ]);
@@ -164,7 +167,7 @@ export async function listDeadlines(scope: AccessScope, {
       id: row.id, kind: "ca" as const, equipment: row.name, certificate: row.certificate, reference: row.certificate, unit: "", due: row.caExpiresAt,
     }] : []),
     ...lots.flatMap((row) => row.lot.expiresAt ? [{
-      id: row.warehouseId + "/" + row.lotId, kind: "lote" as const, equipment: row.lot.equipment.name, certificate: row.lot.equipment.certificate,
+      id: row.warehouseId + "/" + row.lotId, kind: "lote" as const, equipment: withSize(row.lot.equipment.name, row.lot.size), certificate: row.lot.equipment.certificate,
       reference: row.warehouse.contractNumber ?? "", unit: row.warehouse.unit.name, due: row.lot.expiresAt,
     }] : []),
   ];
@@ -182,7 +185,7 @@ async function deliveredItems(scope: AccessScope, filters: Filters, kind: Report
       ...(filters.contract ? [contractDeliveryWhere(filters.contract)] : []),
     ] },
     select: {
-      id: true, deliveredAt: true, quantity: true, returnedQuantity: true, contractNumber: true,
+      id: true, deliveredAt: true, quantity: true, returnedQuantity: true, contractNumber: true, size: true,
       receiptClosureReason: true,
       employee: { select: { name: true, registration: true, unit: { select: { name: true } } } },
       equipment: { select: { name: true, certificate: true, measureUnit: true } },
@@ -200,7 +203,7 @@ function deliveryCells(row: Awaited<ReturnType<typeof deliveredItems>>[number]) 
   const dates = [...new Set([...row.returns, ...row.independentReturns].sort((a, b) => a.returnedAt.getTime() - b.returnedAt.getTime())
     .map(({ returnedAt }) => formatDay(returnedAt)))];
   const contractNumber = row.contractNumber ?? row.stock?.warehouse.contractNumber ?? "";
-  return [row.quantity, measureUnitLabel(row.equipment.measureUnit), row.equipment.name, row.equipment.certificate ?? "", contractNumber, formatDay(row.deliveredAt), dates.join("\n")] as const;
+  return [row.quantity, measureUnitLabel(row.equipment.measureUnit), withSize(row.equipment.name, row.size), row.equipment.certificate ?? "", contractNumber, formatDay(row.deliveredAt), dates.join("\n")] as const;
 }
 
 const dateTimeBrazil = new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", dateStyle: "short", timeStyle: "short" });
@@ -242,6 +245,8 @@ export async function reportRows(scope: AccessScope, kind: ReportKind, filters: 
     };
   }
 
+  if (kind === "compras") return purchaseRows(scope, filters);
+
   const deliveries = await deliveredItems(scope, filters, kind);
   if (kind === "entregas") return {
     columns: ["Colaborador", ...deliveryReportColumns, "Empresa", "Unidade", "Recebimento"],
@@ -255,18 +260,18 @@ export async function reportRows(scope: AccessScope, kind: ReportKind, filters: 
 
   const requests = await db.equipmentRequest.findMany({
     where: { ...unitRequestWhere(scope, unit), ...(contract && { contractId: contract.id }), status: { in: [...openRequestStatuses()] } },
-    select: { openedAt: true, requestedItem: true, status: true, quantity: true,
+    select: { openedAt: true, requestedItem: true, status: true, quantity: true, size: true,
       unit: { select: { name: true } }, employee: { select: { name: true, registration: true } }, equipment: { select: { name: true, certificate: true } } },
     orderBy: [{ openedAt: "desc" }, { id: "desc" }],
   });
   const pending = [
     ...requests.map((row) => ({
       date: brazilDay(row.openedAt), type: "Solicitação", unit: row.unit.name, employee: row.employee,
-      equipment: row.equipment?.name ?? row.requestedItem ?? "", certificate: row.equipment?.certificate, quantity: row.quantity, status: requestLabels[row.status],
+      equipment: withSize(row.equipment?.name ?? row.requestedItem ?? "", row.size), certificate: row.equipment?.certificate, quantity: row.quantity, status: requestLabels[row.status],
     })),
     ...deliveries.map((row) => ({
       date: row.deliveredAt, type: "Recebimento", unit: row.stock?.warehouse.unit.name ?? row.historicalContract?.unit.name ?? row.employee.unit.name, employee: row.employee,
-      equipment: row.equipment.name, certificate: row.equipment.certificate, quantity: row.quantity, status: "Aguardando confirmação",
+      equipment: withSize(row.equipment.name, row.size), certificate: row.equipment.certificate, quantity: row.quantity, status: "Aguardando confirmação",
     })),
   ];
   return {
@@ -274,6 +279,39 @@ export async function reportRows(scope: AccessScope, kind: ReportKind, filters: 
     rows: pending.filter((row) => inPeriod(row.date)).sort((a, b) => b.date.getTime() - a.date.getTime()).map((row) => [
       company, row.unit, row.type, row.employee, row.equipment, caText(row.certificate), row.quantity, formatDay(row.date), row.status,
     ]),
+  };
+}
+
+/**
+ * O que comprar, por contrato, item e tamanho: soma o que está pedido (aguardando entrega) com o que falta para o mínimo.
+ * Comprar = pedidos + mínimo − disponível. Ter 3 PP não cobre um pedido de GG: cada tamanho é uma linha.
+ */
+async function purchaseRows(scope: AccessScope, { unit, contract }: Filters): Promise<Table> {
+  const [alerts, demand] = await Promise.all([stockAlerts(scope, unit, contract?.id ?? ""), stockDemand(scope, unit)]);
+  type Row = { unit: string; equipment: string; certificate: string | null; available: number; requested: number; minimum: number | null };
+  const rows = new Map<string, Row>();
+  for (const [key, row] of alerts) {
+    rows.set(key, { unit: row.unit, equipment: row.equipment, certificate: row.certificate, available: row.quantity, requested: 0, minimum: row.minimum });
+  }
+  for (const row of demand) {
+    const [tag, contractId] = JSON.parse(row.id) as string[];
+    if (contract && (tag !== "contract" || contractId !== contract.id)) continue;
+    const current = rows.get(row.id);
+    if (current) current.requested += row.requested;
+    else rows.set(row.id, { unit: row.unit, equipment: row.equipment, certificate: row.certificate, available: row.available, requested: row.requested, minimum: null });
+  }
+  const list = [...rows.values()].map((row) => {
+    const buy = Math.max(0, row.requested + (row.minimum ?? 0) - row.available);
+    const reason = row.requested > row.available ? "Pedidos sem saldo" : row.minimum !== null && row.available < row.minimum ? "Abaixo do mínimo" :
+      row.available === 0 ? "Sem estoque (sem mínimo definido)" : "Pedidos aguardando";
+    return { ...row, buy, reason };
+  }).filter((row) => row.buy > 0 || row.available === 0)
+    .sort((a, b) => a.unit.localeCompare(b.unit, "pt-BR") || a.equipment.localeCompare(b.equipment, "pt-BR"));
+  return {
+    // "Comprar" logo depois do item: é a resposta que a pessoa procura (no celular, aparece no topo do cartão).
+    columns: ["Unidade · contrato", "Item", "Comprar", "Motivo", "Disponível", "Pedidos aguardando", "Mínimo", "CA"],
+    rows: list.map((row) => [row.unit, row.equipment, row.buy || "Avaliar", row.reason, row.available, row.requested,
+      row.minimum === null ? "—" : row.minimum, caText(row.certificate)]),
   };
 }
 

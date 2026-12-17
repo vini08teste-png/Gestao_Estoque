@@ -62,7 +62,7 @@ test("foto do item: arquivo ou imagem colada, reduzida, vista na lista e removid
     });
     await expect(page.locator(".item-photo").getByRole("alert")).toContainText("Copiar imagem");
     await page.getByRole("button", { name: "Salvar", exact: true }).click();
-    await expect(page).toHaveURL(/\/tsa\/epis$/);
+    await expect(page).toHaveURL(/\/tsa\/epis\?salvo=1$/);
     const second = await db.equipmentPhoto.findUniqueOrThrow({ where: { companyId_equipmentId: { companyId, equipmentId: item.id } } });
     expect(second.sha256).not.toBe(first.sha256);
 
@@ -84,7 +84,7 @@ test("foto do item: arquivo ou imagem colada, reduzida, vista na lista e removid
     await page.goto(`/tsa/epis?edit=${item.id}`);
     await page.getByRole("button", { name: "Remover foto" }).click();
     await page.getByRole("button", { name: "Salvar", exact: true }).click();
-    await expect(page).toHaveURL(/\/tsa\/epis$/);
+    await expect(page).toHaveURL(/\/tsa\/epis\?salvo=1$/);
     expect(await db.equipmentPhoto.count({ where: { companyId, equipmentId: item.id } })).toBe(0);
     expect((await page.request.get(address)).status()).toBe(404);
   } finally {

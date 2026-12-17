@@ -176,7 +176,8 @@ test("item retirado de uso é devolvido só como indisponível e a correção fi
       warehouseId: s.warehouse.id, lotId: s.uniform.lot.id, actorId: s.operator.id, quantity: 1, deliveredAt: plusDays(todayInBrazil(), -5),
       receipt: { create: { actorId: s.employeeAccount.id } } } });
     await db.stockMovement.create({ data: { ...key, delta: -1, actorId: s.operator.id, deliveryId: delivery.id } });
-    await db.deliveryRetirement.create({ data: { companyId, deliveryId: delivery.id, actorId: s.employeeAccount.id, reason: "DAMAGED", note: "Rasgado", retiredAt: new Date() } });
+    await db.delivery.update({ where: { companyId_id: { companyId, id: delivery.id } }, data: { retiredQuantity: 1,
+      retirements: { create: { id: randomUUID(), actorId: s.employeeAccount.id, reason: "DAMAGED", quantity: 1, note: "Rasgado", retiredAt: new Date() } } } });
     const balance = async () => (await db.stock.findUniqueOrThrow({ where: { companyId_warehouseId_lotId: key } })).quantity;
     const before = await balance();
     await login(page, s.operator);
@@ -194,6 +195,8 @@ test("item retirado de uso é devolvido só como indisponível e a correção fi
     const second = await page.context().newPage();
     await second.goto(`/tsa/entregas?devolver=${delivery.id}`);
     await dialog.getByRole("button", { name: "Registrar devolução" }).click();
+    await expect(page.getByRole("status")).toHaveText("Devolução registrada.");
+    await page.goto(`/tsa/entregas?devolver=${delivery.id}`);
     await expect(dialog).toContainText("As unidades retiradas de uso desta entrega já foram devolvidas.");
     const stale = second.getByRole("dialog", { name: "Registrar devolução" });
     await stale.getByRole("button", { name: "Registrar devolução" }).click();
@@ -283,7 +286,7 @@ test("histórico filtra entregas do próprio destinatário e a visão geral leva
     await page.goto(`/tsa/entregas?q=${encodeURIComponent(s.scarce.item.name)}`);
     await expect(page.getByRole("row").filter({ hasText: s.scarce.item.name })).toHaveCount(2);
     await page.getByLabel("Somente registradas pelo próprio destinatário").check();
-    await page.getByRole("button", { name: "Aplicar" }).click();
+    await page.getByRole("button", { name: "Filtrar" }).click();
     await expect(page).toHaveURL(/registro=proprio/);
     const rows = page.getByRole("row").filter({ hasText: s.scarce.item.name });
     await expect(rows).toHaveCount(1);

@@ -53,6 +53,8 @@ const actions: Record<string, readonly [string, Group]> = {
   ACCESS_REMOVED: ["Acesso removido", "cadastros"],
   OPERATIONAL_RESPONSIBILITY_CHANGED: ["Responsabilidade de R.O. alterada", "cadastros"],
   RECEIPT_TERM_PUBLISHED: ["Termo de recebimento publicado", "cadastros"],
+  REQUEST_APPROVAL_CHANGED: ["Aprovação de pedidos ligada/desligada", "pedidos"],
+  EMPLOYEE_SIZES_CHANGED: ["Medidas do colaborador atualizadas", "cadastros"],
   RECEIPT_TERM_RETIRED: ["Termo de recebimento retirado", "cadastros"],
 };
 
@@ -178,7 +180,7 @@ export async function AuditLog({ scope, query }: { scope: AccessScope; query: Qu
 
   return <>
     <PageHeading title="Auditoria" description="Quem fez o quê e quando. Visível só para administradores." />
-    <form action={base} className="filters">
+    <form action={base} className="filter-bar">
       <label className="field">Data inicial<input name="inicio" type="date" defaultValue={begin && inputDay(begin)} /></label>
       <label className="field">Data final<input name="fim" type="date" defaultValue={end && inputDay(end)} /></label>
       <label className="field">Usuário<select name="usuario" defaultValue={actorId}>
@@ -189,8 +191,10 @@ export async function AuditLog({ scope, query }: { scope: AccessScope; query: Qu
         <option value="">Todas as ações</option>
         {Object.entries(groupLabels).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
       </select></label>
-      <button className="button" type="submit">Filtrar</button>
-      {(begin || end || actorId || group) && <Link className="text-action" href={base}>Limpar filtros</Link>}
+      <div className="filter-actions">
+        {(begin || end || actorId || group) && <Link className="text-action" href={base}>Limpar filtros</Link>}
+        <button className="button" type="submit">Filtrar</button>
+      </div>
     </form>
     {error && <p className="feedback error" role="alert">{error}</p>}
     {!error && <p className="report-count">{rows.length} {rows.length === 1 ? "registro" : "registros"} · mais recentes primeiro</p>}
