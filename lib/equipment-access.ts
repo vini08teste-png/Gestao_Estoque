@@ -2,7 +2,7 @@ import "server-only";
 import type { Prisma } from "@/generated/prisma/client";
 import { canAdminister, type AccessScope } from "./auth";
 import { db } from "./db";
-import { employeesWhere, managedContracts, unitsWhere } from "./directory";
+import { contractScoped, employeesWhere, managedContracts, managesByContract, unitsWhere } from "./directory";
 import { remainingItemQuantity } from "./equipment";
 
 export const handlesStock = (scope: AccessScope) => canAdminister(scope) || scope.role === "MANAGER" ||
@@ -14,6 +14,8 @@ export const canCloseReceipt = canSetStockMinimum;
 export const canEditEquipment = canSetStockMinimum;
 /** Mínimo por contrato: definido pelo gestor nas suas unidades (e pelo administrador). R.O. e operador consultam. */
 export const canSetContractMinimum = canSetStockMinimum;
+/** Mínimo da unidade vale para todos os contratos dela: o gestor por contratos define só o mínimo dos seus contratos. */
+export const canSetUnitMinimum = (scope: AccessScope) => canSetStockMinimum(scope) && !managesByContract(scope);
 
 export function ownEmployeeId(scope: AccessScope) {
   return hasPersonalEquipment(scope) ? scope.employee?.id ?? "" : "";
@@ -33,7 +35,7 @@ export function personalDeliveryWhere(scope: AccessScope) {
 
 export function operationalDeliveryWhere(scope: AccessScope): Prisma.DeliveryWhereInput {
   const unit = unitsWhere(scope);
-  if (scope.role === "SUPERVISOR") return {
+  if (contractScoped(scope)) return {
     companyId: scope.companyId, voidedAt: null,
     OR: [
       { warehouseId: { in: managedContracts(scope) } },
@@ -78,7 +80,7 @@ export function requestWhere(scope: AccessScope): Prisma.EquipmentRequestWhereIn
   return {
     companyId,
     unit: unitsWhere(scope),
-    ...(scope.role === "SUPERVISOR" ? { OR: [
+    ...(contractScoped(scope) ? { OR: [
       ...managedContracts(scope).map((id) => ({ contractId: id, employee: {
         OR: [{ contractId: id }, { contractLinks: { some: { warehouseId: id } } }],
       } })),

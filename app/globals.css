@@ -970,3 +970,22 @@ small.item-rule-note { color: var(--muted); }
   .report-tabs, .report-bar, .report-note { display: none !important; }
   .report-sheet { border: 0; }
 }
+
+/* Minha equipe agrupada por contrato. */
+.team-group-heading { display: flex; align-items: baseline; gap: 10px; margin: 18px 2px 8px; font-size: .95rem; font-weight: 600; color: var(--brand); }
+.team-group-heading:first-child { margin-top: 0; }
+.team-group-heading small { color: var(--muted); font-weight: 400; font-size: .85rem; }
+.filter-bar .team-group-toggle { grid-column: auto; }
+
+/* Acesso do gestor: unidades inteiras ou contratos específicos. */
+.access-mode { display: grid; gap: 10px; margin: 4px 0 14px; }
+.access-mode .check { align-items: flex-start; border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; cursor: pointer; }
+.access-mode .check:has(input:checked) { border-color: var(--brand); background: color-mix(in srgb, var(--brand) 4%, var(--surface, #fff)); }
+.access-mode .check input { margin-top: 3px; }
+.access-mode .check span { display: grid; gap: 2px; }
+.access-mode small { color: var(--muted); }
+.contract-tree { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px; }
+.contract-tree > div { display: grid; gap: 6px; align-content: start; }
+.contract-tree strong { font-size: .88rem; }
+.access-summary { color: var(--muted); font-size: .9rem; margin: 12px 0 0; }
+

@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { Icon } from "@/components/icon";
@@ -8,7 +9,7 @@ import type { Role } from "@/generated/prisma/enums";
 import type { AccessScope } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { withSize } from "@/lib/sizes";
-import { canGrantSupervisorAccess, managedContracts } from "@/lib/directory";
+import { canGrantSupervisorAccess, contractScoped, managedContracts } from "@/lib/directory";
 import { handlesStock, requestWhere } from "@/lib/equipment-access";
 import { brazilDay, caText, expectedByRole, formatDay, inUseQuantity, itemsInUse, missingText, plusDays, requestLabels, todayInBrazil } from "@/lib/equipment";
 import { openRequestStatuses, unitDeliveryWhere, type Query } from "@/lib/reporting";
@@ -71,7 +72,7 @@ export async function TeamOverview({ scope, people, search, status, filters }: {
   const base = `/${scope.companyId}/colaboradores`;
   const sortedValues = (entries: [string, string][]) =>
     [...new Map(entries)].sort(([, a], [, b]) => a.localeCompare(b, "pt-BR"));
-  const managedIds = scope.role === "SUPERVISOR" ? new Set(managedContracts(scope)) : null;
+  const managedIds = contractScoped(scope) ? new Set(managedContracts(scope)) : null;
   const unitIds = scope.allUnits ? null : new Set(scope.units.map(({ unitId }) => unitId));
   const linksFor = (person: TeamMember) => [...new Map([
     ...(person.contract ? [[person.contract.id, person.contract] as const] : []),
@@ -89,6 +90,7 @@ export async function TeamOverview({ scope, people, search, status, filters }: {
   const unit = selected("unidade", units);
   const contract = selected("contrato", contracts);
   const pending = typeof filters.pendencia === "string" && Object.hasOwn(pendingOptions, filters.pendencia) ? filters.pendencia : "";
+  const grouped = filters.agrupar === "1";
   const needle = search.toLocaleLowerCase("pt-BR");
   const scopedPeople = people.filter((person) => {
     const links = linksFor(person);
@@ -203,6 +205,21 @@ export async function TeamOverview({ scope, people, search, status, filters }: {
     { label: "Pedidos em aberto", total: members.reduce((count, row) => count + row.open.length, 0) },
   ];
   const returns = handlesStock(scope);
+  // Agrupar por contrato: cada pessoa aparece uma vez, no contrato filtrado ou no seu primeiro contrato visível.
+  const teamGroups = (list: TeamMember[]): [string, string, Set<string>][] => {
+    if (!grouped) return [["todos", "", new Set(list.map(({ id }) => id))]];
+    const groups = new Map<string, [string, string, Set<string>]>();
+    for (const person of list) {
+      const links = linksFor(person).filter((link) => link.contractNumber && (!contract || link.id === contract) && (!unit || link.unitId === unit));
+      const home = links.find((link) => link.id === person.contract?.id) ?? links.sort((a, b) =>
+        (a.contractNumber ?? "").localeCompare(b.contractNumber ?? "", "pt-BR", { numeric: true }))[0];
+      const [key, label] = home ? [home.id, `${home.contractNumber} · ${home.unit.name}`] : ["sem-contrato", "Sem contrato"];
+      if (!groups.has(key)) groups.set(key, [key, label, new Set()]);
+      groups.get(key)![2].add(person.id);
+    }
+    return [...groups.values()].sort(([a, x], [b, y]) => Number(a === "sem-contrato") - Number(b === "sem-contrato") ||
+      x.localeCompare(y, "pt-BR", { numeric: true }));
+  };
   const deliveryTable = (rows: typeof deliveries, confirmation: boolean) => <TeamTable label={confirmation ? "Recebimentos a confirmar" : "Itens em uso"}
     columns={["Item", "CA", "Qtd.", "Data da entrega", "Validade do equipamento", "Validade do CA", ...(returns ? ["Devolução"] : [])]}
     rows={rows.map((row) => [row.id, <>{withSize(row.equipment.name, row.size)}<br /><small>{row.contractNumber ??
@@ -227,17 +244,20 @@ export async function TeamOverview({ scope, people, search, status, filters }: {
         <input name="q" type="search" maxLength={80} defaultValue={search} placeholder="Nome, matrícula ou terceirizada" />
       </label>
       <FilterSelect label="Pendências" name="pendencia" selected={pending} options={Object.entries(pendingOptions)} placeholder="Todas" />
-      <MoreFilters active={[unit, contract, status].filter(Boolean).length}>
+      <FilterSelect label="Contrato" name="contrato" selected={contract} options={contracts} placeholder="Todos os meus contratos" />
+      <MoreFilters active={[unit, status].filter(Boolean).length}>
         <FilterSelect label="Unidade" name="unidade" selected={unit} options={units} placeholder="Todas" />
-        <FilterSelect label="Contrato" name="contrato" selected={contract} options={contracts} placeholder="Todos" />
         <FilterSelect label="Situação" name="status" selected={status} options={[["ativo", "Ativo"], ["inativo", "Inativo"]]} placeholder="Todas" />
       </MoreFilters>
+      {contracts.length > 1 && <label className="check team-group-toggle"><input type="checkbox" name="agrupar" value="1" defaultChecked={grouped} />Agrupar por contrato</label>}
       <div className="filter-actions">
-        {(search || unit || contract || pending || status) && <Link className="text-action" href={base}>Limpar filtros</Link>}
+        {(search || unit || contract || pending || status || grouped) && <Link className="text-action" href={base}>Limpar filtros</Link>}
         <button className="button" type="submit">Filtrar</button>
       </div>
     </form>
-    {members.length ? <div className="team-list">{members.map(({ person, current, carriedItems, waiting, open, checklist, validity, configured, unitsInUse, missing }) => {
+    {members.length ? <div className="team-list">{teamGroups(members.map((member) => member.person)).map(([key, label, ids]) => <Fragment key={key}>
+      {grouped && <h2 className="team-group-heading">{label}<small>{ids.size === 1 ? "1 colaborador" : `${ids.size} colaboradores`}</small></h2>}
+      {members.filter(({ person }) => ids.has(person.id)).map(({ person, current, carriedItems, waiting, open, checklist, validity, configured, unitsInUse, missing }) => {
       const supervisorAccess = person.scope?.active && person.scope.role === "SUPERVISOR";
       const canGrant = Boolean(person.contractId || person.contractLinks.length) && canGrantSupervisorAccess(scope) &&
         (!person.scope || (person.scope.active && ["EMPLOYEE", "SUPERVISOR"].includes(person.scope.role)));
@@ -295,6 +315,6 @@ export async function TeamOverview({ scope, people, search, status, filters }: {
               ])} empty={expectedEmpty} /> },
           ]} />
       </details>;
-    })}</div> : <p className="panel team-empty">Nenhum colaborador encontrado para estes filtros.</p>}
+    })}</Fragment>)}</div> : <p className="panel team-empty">Nenhum colaborador encontrado para estes filtros.</p>}
   </>;
 }

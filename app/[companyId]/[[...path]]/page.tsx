@@ -138,7 +138,7 @@ async function Employees({ scope, edit, supervisorAccess, query, status, filters
     });
     if (!person) notFound();
     const options = await db.warehouse.findMany({
-      where: { companyId, ...employeeContractsWhere(person), active: true, unit: { ...unitsWhere(scope), active: true } },
+      where: { companyId, ...employeeContractsWhere(person), ...contractStockWhere(scope), active: true, unit: { ...unitsWhere(scope), active: true } },
       select: contractIdentity, orderBy: { name: "asc" },
     });
     return <>
@@ -319,7 +319,7 @@ async function Users({ scope, edit, viewerId, profile, employeeId, remove, remov
     const [current, units, employees] = await Promise.all([
       edit === "novo" ? null : db.userScope.findUnique({
         where: { companyId_userId: { companyId, userId: edit } },
-        include: { user: { select: { email: true } }, units: { select: { unitId: true } } },
+        include: { user: { select: { email: true } }, units: { select: { unitId: true } }, contracts: { select: { warehouseId: true } } },
       }),
       db.unit.findMany({ where: { companyId }, orderBy: { name: "asc" } }),
       db.employee.findMany({
@@ -328,6 +328,10 @@ async function Users({ scope, edit, viewerId, profile, employeeId, remove, remov
       }),
     ]);
     if (edit !== "novo" && !current) notFound();
+    const contractOptions = (await db.warehouse.findMany({
+      where: { companyId, contractNumber: { not: null }, OR: [{ active: true, unit: { active: true } }, { id: { in: current?.contracts.map(({ warehouseId }) => warehouseId) ?? [] } }] },
+      select: { id: true, unitId: true, contractNumber: true }, orderBy: { contractNumber: "asc" },
+    })).map(({ id, unitId, contractNumber }) => ({ id, unitId, contractNumber: contractNumber ?? "" }));
     const person = !current ? employees.find((entry) => entry.id === employeeId) : undefined;
     return (
       <>
@@ -346,9 +350,10 @@ async function Users({ scope, edit, viewerId, profile, employeeId, remove, remov
                 </label>
               )}
             </div>
-            <AccessScopeFields employees={employees} companyName={scope.company.name} units={units} defaults={{
+            <AccessScopeFields employees={employees} companyName={scope.company.name} units={units} contracts={contractOptions} defaults={{
               role: current?.role ?? profile ?? "EMPLOYEE", employeeId: current?.employeeId ?? person?.id ?? "",
               allUnits: current?.allUnits ?? false, unitIds: current?.units.map(({ unitId }) => unitId) ?? [],
+              contractIds: current?.contracts.map(({ warehouseId }) => warehouseId) ?? [],
             }} />
             <ActiveField active={current?.active} />
           </ActionForm>
@@ -370,6 +375,7 @@ async function Users({ scope, edit, viewerId, profile, employeeId, remove, remov
     include: {
       user: { select: { email: true } },
       units: { include: { unit: { select: { name: true } } } },
+      contracts: { include: { warehouse: { select: { contractNumber: true } } } },
       employee: { select: { unit: { select: { name: true } } } },
     },
     orderBy: { name: "asc" },
@@ -385,7 +391,8 @@ async function Users({ scope, edit, viewerId, profile, employeeId, remove, remov
           <p>Em <strong>Colaboradores</strong>, use <strong>Configurar acesso</strong> na linha da pessoa. Informe o e-mail de login e escolha o perfil.</p>
           <dl>{(["WAREHOUSE", "SUPERVISOR", "MANAGER"] as const).map((role) => <div key={role}>
             <dt>{roles[role]}</dt><dd>{role === "WAREHOUSE" ? "Marque as unidades na edição do acesso."
-              : role === "SUPERVISOR" ? "O acesso cobre os contratos sob responsabilidade da pessoa." : "Marque as unidades que o gestor acompanha."}</dd>
+              : role === "SUPERVISOR" ? "O acesso cobre os contratos sob responsabilidade da pessoa."
+              : "Marque unidades inteiras ou contratos específicos, mesmo em unidades diferentes."}</dd>
           </div>)}</dl>
         </div>
       </details>
@@ -394,9 +401,11 @@ async function Users({ scope, edit, viewerId, profile, employeeId, remove, remov
           <option value="">Todos os perfis</option>{Object.entries(roles).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
         </select></label><button className="button" type="submit">Filtrar</button>
       </form>
-      <Table label="Acessos e perfis" mobile columns={["Nome", "E-mail de login", "Perfil", "Unidades", "Situação", "Ações"]}
+      <Table label="Acessos e perfis" mobile columns={["Nome", "E-mail de login", "Perfil", "Unidades ou contratos", "Situação", "Ações"]}
         rows={users.map((user) => [user.userId, user.name, user.user.email, roles[user.role],
           user.allUnits ? "Todas" : user.role === "EMPLOYEE" || user.role === "SUPERVISOR" ? user.employee?.unit.name ?? "—" :
+            user.role === "MANAGER" && user.contracts.length ? `Contratos: ${user.contracts.map(({ warehouse }) => warehouse.contractNumber ?? "sem número")
+              .sort((a, b) => a.localeCompare(b, "pt-BR", { numeric: true })).join(", ")}` :
             (user.units.map(({ unit }) => unit.name).sort().join(", ") || "—"),
           <Status active={user.active} />, <RowActions id={`access-actions-${user.userId}`} label={`Ações de ${user.name}`}>
             <EditLink base={base} id={user.userId} label={user.name} />

@@ -129,6 +129,8 @@ model UserScope {
   company   Company     @relation(fields: [companyId], references: [id], onDelete: Restrict)
   employee  Employee?   @relation(fields: [companyId, employeeId], references: [companyId, id], onDelete: Restrict)
   units     ScopeUnit[]
+  /// Gestor por contratos: quando há contratos aqui (e não "todas as unidades"), o gestor vê só esses contratos, mesmo em unidades diferentes.
+  contracts ScopeContract[]
 
   @@id([companyId, userId])
   @@unique([companyId, employeeId])
@@ -144,6 +146,17 @@ model ScopeUnit {
 
   @@id([companyId, userId, unitId])
   @@index([companyId, unitId])
+}
+
+model ScopeContract {
+  companyId   String
+  userId      String
+  warehouseId String
+  scope       UserScope @relation(fields: [companyId, userId], references: [companyId, userId], onDelete: Cascade)
+  warehouse   Warehouse @relation(fields: [companyId, warehouseId], references: [companyId, id], onDelete: Restrict)
+
+  @@id([companyId, userId, warehouseId])
+  @@index([companyId, warehouseId])
 }
 
 model Session {
@@ -250,6 +263,7 @@ model Warehouse {
   outgoingTransfers StockTransfer[] @relation("TransferOrigin")
   incomingTransfers StockTransfer[] @relation("TransferDestination")
   stockMinimums        ContractStockMinimum[]
+  managerScopes        ScopeContract[]
 
   @@id([companyId, id])
   @@unique([companyId, unitId, id])

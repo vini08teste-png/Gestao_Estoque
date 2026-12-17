@@ -35,6 +35,7 @@ export const loadViewer = cache(async () => {
             include: {
               company: true,
               units: { select: { unitId: true } },
+              contracts: { select: { warehouseId: true } },
               employee: { select: { id: true, unitId: true, contractId: true, active: true,
                 contractLinks: { select: { warehouseId: true, manages: true } } } },
             },

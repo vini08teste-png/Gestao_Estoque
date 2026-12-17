@@ -1,7 +1,7 @@
 import "server-only";
 import type { AccessScope } from "./auth";
 import { db } from "./db";
-import { contractStockWhere, employeeContractsWhere, unitsWhere } from "./directory";
+import { contractScoped, contractStockWhere, employeeContractsWhere, unitsWhere } from "./directory";
 import { pendingReceiptWhere, personalDeliveryWhere } from "./equipment-access";
 import { openRequestStatuses, unitRequestWhere } from "./reporting";
 
@@ -18,9 +18,9 @@ export async function workspaceLocation(scope: AccessScope, unitId = "", contrac
 
   const selectedUnit = unitId ? await db.unit.findFirst({ where: { AND: [unitScope, { id: unitId }] }, select: { name: true } }) : null;
   if (selectedUnit) return selectedUnit.name;
-  if (scope.allUnits && scope.role !== "SUPERVISOR" && !personal) return "Todas as unidades";
+  if (scope.allUnits && !contractScoped(scope) && !personal) return "Todas as unidades";
 
-  if (scope.role === "SUPERVISOR" || personal) {
+  if (contractScoped(scope) || personal) {
     const assigned = await db.warehouse.findMany({
       where: { companyId, AND: [contracts, { active: true, unit: { active: true } }] },
       select: { contractNumber: true, unit: { select: { id: true, name: true } } },

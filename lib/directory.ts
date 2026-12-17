@@ -21,11 +21,18 @@ export function employeeHasDependencies(employee: Prisma.EmployeeGetPayload<{ se
   return Boolean(employee.scope || deliveries || requests || team);
 }
 
+/** Gestor por contratos: o administrador marcou contratos específicos (mesmo em unidades diferentes) em vez de unidades inteiras. */
+export const managesByContract = (scope: AccessScope) => scope.role === "MANAGER" && !scope.allUnits && scope.contracts.length > 0;
+
+/** Quem enxerga por contrato, e não por unidade: o R.O. (contratos sob sua responsabilidade) e o gestor por contratos. */
+export const contractScoped = (scope: AccessScope) => scope.role === "SUPERVISOR" || managesByContract(scope);
+
 export function contractStockWhere(scope: AccessScope): Prisma.WarehouseWhereInput {
-  return scope.role === "SUPERVISOR" ? { id: { in: managedContracts(scope) } } : {};
+  return contractScoped(scope) ? { id: { in: managedContracts(scope) } } : {};
 }
 
 export function managedContracts(scope: AccessScope): string[] {
+  if (managesByContract(scope)) return scope.contracts.map(({ warehouseId }) => warehouseId);
   if (scope.role !== "SUPERVISOR" || !scope.employee) return [];
   return scope.employee.contractLinks.filter(({ manages }) => manages).map(({ warehouseId }) => warehouseId);
 }
@@ -42,7 +49,7 @@ export function unitsWhere(scope: AccessScope): Prisma.UnitWhereInput {
   if (scope.role === "EMPLOYEE") {
     return { companyId, id: scope.employee?.unitId ?? "" };
   }
-  if (scope.role === "SUPERVISOR") return { companyId, warehouses: { some: contractStockWhere(scope) } };
+  if (contractScoped(scope)) return { companyId, warehouses: { some: contractStockWhere(scope) } };
   if (scope.allUnits) return { companyId };
   return { companyId, id: { in: scope.units.map(({ unitId }) => unitId) } };
 }
@@ -50,7 +57,7 @@ export function unitsWhere(scope: AccessScope): Prisma.UnitWhereInput {
 export function employeesWhere(scope: AccessScope): Prisma.EmployeeWhereInput {
   const companyId = scope.companyId;
   if (scope.role === "EMPLOYEE") return { companyId, id: scope.employee?.id ?? "" };
-  if (scope.role === "SUPERVISOR") {
+  if (contractScoped(scope)) {
     const ids = managedContracts(scope);
     return { companyId, OR: [{ contractId: { in: ids } }, { contractLinks: { some: { warehouseId: { in: ids } } } }] };
   }

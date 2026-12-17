@@ -133,7 +133,7 @@ export async function StockOperation({ scope, operation, warehouseId, lotId, vie
   }
   if (operation === "encerrar") {
     if (!canCloseContract(scope)) notFound();
-    const contract = await db.warehouse.findFirst({ where: { companyId, id: warehouseId, active: true, unit: unitsWhere(scope) }, include: { unit: true } });
+    const contract = await db.warehouse.findFirst({ where: { companyId, id: warehouseId, active: true, ...contractStockWhere(scope), unit: unitsWhere(scope) }, include: { unit: true } });
     if (!contract) notFound();
     const pending = await contractPending(db, companyId, contract.id, contract.unitId);
     const id = encodeURIComponent(contract.id);

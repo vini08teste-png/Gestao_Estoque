@@ -5,7 +5,7 @@ import { notFound, redirect } from "next/navigation";
 import { Prisma } from "@/generated/prisma/client";
 import { canAdminister, loginAttemptKey, requireScope, type AccessScope } from "@/lib/auth";
 import { db } from "@/lib/db";
-import { canAddEmployees, canGrantSupervisorAccess, employeeHasDependencies, employeeRemovalSelect, employeesWhere, managedContracts, unitsWhere } from "@/lib/directory";
+import { canAddEmployees, canGrantSupervisorAccess, contractScoped, contractStockWhere, employeeHasDependencies, employeeRemovalSelect, employeesWhere, managedContracts, unitsWhere } from "@/lib/directory";
 import { emailAddress, text, validEmail, type FormResult, personName } from "@/lib/forms";
 import { finishSave } from "@/lib/form-navigation";
 import { roles } from "@/lib/organization";
@@ -28,7 +28,8 @@ async function save(companyId: string, operation: (tx: Prisma.TransactionClient,
     await db.$transaction(async (tx) => {
       const permitted = await tx.userScope.findUnique({
         where: { companyId_userId: { companyId, userId: viewer.id }, active: true },
-        include: { company: true, units: { select: { unitId: true } }, employee: { select: { id: true, unitId: true, contractId: true, active: true,
+        include: { company: true, units: { select: { unitId: true } }, contracts: { select: { warehouseId: true } },
+          employee: { select: { id: true, unitId: true, contractId: true, active: true,
           contractLinks: { select: { warehouseId: true, manages: true } } } } },
       });
       if (!permitted || !allowed(permitted)) throw new FormError("Seu acesso foi alterado. Atualize a página.");
@@ -154,7 +155,7 @@ export async function saveEmployee(companyId: string, id: string | null, _: Form
   const result = await save(companyId, async (tx, actor, scope) => {
     const unitId = required(data, "unit", "a unidade");
     const contractId = text(data, "contract") || null;
-    if (scope.role === "SUPERVISOR" && (!contractId || !managedContracts(scope).includes(contractId))) {
+    if (contractScoped(scope) && (!contractId || !managedContracts(scope).includes(contractId))) {
       throw new FormError("Selecione um contrato que você gerencia.");
     }
     const contractorCompany = text(data, "contractorCompany");
@@ -289,7 +290,7 @@ export async function grantSupervisorAccess(companyId: string, employeeId: strin
       throw new FormError("Revise o perfil desta pessoa em Acessos e perfis.");
     }
     const eligible = await tx.warehouse.findMany({
-      where: { companyId, active: true, unit: { ...unitsWhere(scope), active: true },
+      where: { companyId, active: true, ...contractStockWhere(scope), unit: { ...unitsWhere(scope), active: true },
         OR: [{ id: employee.contractId ?? "" }, { employeeLinks: { some: { employeeId } } }] },
       select: { id: true },
     });
@@ -353,12 +354,19 @@ export async function saveUser(companyId: string, id: string | null, _: FormResu
     if (id === actor && (!active || role !== "ADMIN")) {
       throw new FormError("Outra conta administradora precisa alterar o seu próprio acesso.");
     }
-    const allUnits = role === "ADMIN" || (!usesEmployee && data.get("allUnits") === "on");
-    const unitIds = allUnits || usesEmployee ? [] :
+    // Gestor: unidades inteiras (inclusive contratos novos) ou contratos específicos, mesmo em unidades diferentes.
+    const byContract = role === "MANAGER" && data.get("managerMode") === "contracts";
+    const allUnits = role === "ADMIN" || (!usesEmployee && !byContract && data.get("allUnits") === "on");
+    const unitIds = allUnits || usesEmployee || byContract ? [] :
       [...new Set(data.getAll("units").filter((unit): unit is string => typeof unit === "string"))];
-    if (!allUnits && !usesEmployee && !unitIds.length) throw new FormError("Selecione pelo menos uma unidade.");
+    const contractIds = byContract ? [...new Set(data.getAll("contracts").filter((value): value is string => typeof value === "string"))] : [];
+    if (byContract && !contractIds.length) throw new FormError("Selecione pelo menos um contrato.");
+    if (!allUnits && !usesEmployee && !byContract && !unitIds.length) throw new FormError("Selecione pelo menos uma unidade.");
     if (unitIds.length && await tx.unit.count({ where: { companyId, id: { in: unitIds } } }) !== unitIds.length) {
       throw new FormError("Selecione apenas unidades desta empresa.");
+    }
+    if (contractIds.length && await tx.warehouse.count({ where: { companyId, id: { in: contractIds } } }) !== contractIds.length) {
+      throw new FormError("Selecione apenas contratos desta empresa.");
     }
     const employeeId = usesEmployee ? required(data, "employee", "o vínculo com um colaborador") : text(data, "employee") || null;
     const employee = employeeId ? await tx.employee.findUnique({ where: { companyId_id: { companyId, id: employeeId } }, include: { contractLinks: true } }) : null;
@@ -377,12 +385,13 @@ export async function saveUser(companyId: string, id: string | null, _: FormResu
     const values = { name, role, active, allUnits, employeeId };
     if (id) {
       const before = await tx.userScope.findUniqueOrThrow({ where: { companyId_userId: { companyId, userId: id } },
-        select: { role: true, active: true, allUnits: true, employeeId: true, units: { select: { unitId: true } } } });
+        select: { role: true, active: true, allUnits: true, employeeId: true, units: { select: { unitId: true } }, contracts: { select: { warehouseId: true } } } });
       await tx.userScope.update({
         where: { companyId_userId: { companyId, userId: id } },
-        data: { ...values, units: { deleteMany: {}, createMany: { data: unitIds.map((unitId) => ({ unitId })) } } },
+        data: { ...values, units: { deleteMany: {}, createMany: { data: unitIds.map((unitId) => ({ unitId })) } },
+          contracts: { deleteMany: {}, createMany: { data: contractIds.map((warehouseId) => ({ warehouseId })) } } },
       });
-      await organizationEvent(tx, companyId, actor, id, "ACCESS_CHANGED", { before, after: { ...values, unitIds } });
+      await organizationEvent(tx, companyId, actor, id, "ACCESS_CHANGED", { before, after: { ...values, unitIds, contractIds } });
       return;
     }
     const email = emailAddress(data);
@@ -392,9 +401,10 @@ export async function saveUser(companyId: string, id: string | null, _: FormResu
     if (existing && password) throw new FormError("Para vincular uma conta existente, deixe a senha inicial em branco.");
     const user = existing ?? await createUser(tx, email, password);
     await tx.userScope.create({
-      data: { companyId, userId: user.id, ...values, units: { createMany: { data: unitIds.map((unitId) => ({ unitId })) } } },
+      data: { companyId, userId: user.id, ...values, units: { createMany: { data: unitIds.map((unitId) => ({ unitId })) } },
+        contracts: { createMany: { data: contractIds.map((warehouseId) => ({ warehouseId })) } } },
     });
-    await organizationEvent(tx, companyId, actor, user.id, "ACCESS_CHANGED", { before: null, after: { ...values, unitIds } });
+    await organizationEvent(tx, companyId, actor, user.id, "ACCESS_CHANGED", { before: null, after: { ...values, unitIds, contractIds } });
   });
   return finishSave(result, data, `/${companyId}/usuarios`);
 }

@@ -30,8 +30,8 @@ import { PageHeading as Heading } from "@/components/ui/page-heading";
 import { canAdminister, type AccessScope } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { canCloseContract, canTransferStock } from "@/lib/contract-operations";
-import { contractStockWhere, employeeContractsWhere, employeesWhere, managedContracts, unitsWhere } from "@/lib/directory";
-import { canCloseReceipt, canEditEquipment, canSetStockMinimum, deliveriesAwaitingReceipt, deliveryCorrectionFields, handlesStock, hasPersonalEquipment, operationalDeliveryWhere, ownEmployeeId, personalDeliveryWhere, requestWhere } from "@/lib/equipment-access";
+import { contractScoped, contractStockWhere, employeeContractsWhere, employeesWhere, managedContracts, unitsWhere } from "@/lib/directory";
+import { canCloseReceipt, canEditEquipment, canSetUnitMinimum, deliveriesAwaitingReceipt, deliveryCorrectionFields, handlesStock, hasPersonalEquipment, operationalDeliveryWhere, ownEmployeeId, personalDeliveryWhere, requestWhere } from "@/lib/equipment-access";
 import { administrativelyClosedReceipt, brazilDay, caExpired, caText, formatDay, inputDay, inUseQuantity, itemsInUse, missingText, deliveryMaxPastDays, plusDays, receiptClosureReasons, remainingItemQuantity, requestLabels, refusalReasons, requestMaxQuantity, retirementLabels, todayInBrazil, itemPhotoUrl, usageRetirementReasons } from "@/lib/equipment";
 import { employeeSizeFor, employeeSizeSelect, gridSizes, isSizeGrid, sizeGridKeys, sizeGridName, sizeGrids, sizeRank, withSize } from "@/lib/sizes";
 import { contractNumberLabel, deliveryHistoryTitle, inventoryTitle, isCompany, itemCatalogTitle, operationRequestTab, personalEquipmentTitle, personalRequestsTitle, stockContractLabel } from "@/lib/organization";
@@ -186,7 +186,7 @@ export async function Inventory({ scope, operation, warehouseId = "", lotId = ""
   }
   if (operation === "minimos") return <StockMinimums scope={scope} />;
   const editingContract = operation === "contrato" || operation === "almoxarifado";
-  if (editingContract && !warehouseId && scope.role === "SUPERVISOR") notFound();
+  if (editingContract && !warehouseId && contractScoped(scope)) notFound();
   if (operation && operation !== "entrada" && !editingContract) notFound();
   const root = `/${companyId}/estoque`;
   const [stocks, warehouses, items, units, alerts, demand] = await Promise.all([
@@ -303,9 +303,9 @@ export async function Inventory({ scope, operation, warehouseId = "", lotId = ""
     <Heading title={contractsOnly ? "Contratos" : operation === "entrada" ? "Registrar entrada" : editingContract ? contract ? "Informar número do contrato" : "Novo contrato" : inventoryTitle}
       action={operation ? <Link className="button" href={root}>Voltar ao estoque</Link> : <div className="operation-actions">
         {contractsOnly ? <><Link className="button" href={root}>Consultar estoque</Link>
-          {scope.role !== "SUPERVISOR" && <Link className="button primary" href={`${root}?acao=contrato`}>Novo contrato</Link>}</> : <>
+          {!contractScoped(scope) && <Link className="button primary" href={`${root}?acao=contrato`}>Novo contrato</Link>}</> : <>
           {admin && <Link className="button" href={`/${companyId}/usuarios?perfil=WAREHOUSE`}>Gerenciar responsáveis</Link>}
-          {canSetStockMinimum(scope) && <Link className="button" href={`${root}?acao=minimos`}>Estoque mínimo</Link>}
+          {canSetUnitMinimum(scope) && <Link className="button" href={`${root}?acao=minimos`}>Estoque mínimo</Link>}
           {canTransferStock(scope) && <Link className="button" href={`${root}?acao=transferencias`}>Transferências</Link>}
           <Link className="button" href={`/${companyId}/relatorios?tipo=compras`}>O que comprar</Link>
           <Link className="button" href={`/${companyId}/contratos`}>Consultar contratos</Link>
@@ -418,7 +418,7 @@ export async function Inventory({ scope, operation, warehouseId = "", lotId = ""
 }
 
 async function StockMinimums({ scope }: { scope: AccessScope }) {
-  if (!canSetStockMinimum(scope)) notFound();
+  if (!canSetUnitMinimum(scope)) notFound();
   const { companyId } = scope;
   const [units, items, settings] = await Promise.all([
     db.unit.findMany({ where: { ...unitsWhere(scope), active: true }, orderBy: { name: "asc" } }),
@@ -604,7 +604,7 @@ export async function Requests({ scope, edit, status, sent, queue = "", personal
   const transferOptions = !own && awaitingDelivery.length && handlesStock(scope) ? await db.warehouse.findMany({
     where: { companyId, ...contractStockWhere(scope), active: true, unit: { ...unitsWhere(scope), active: true },
       id: { in: [...new Set(awaitingDelivery.flatMap(({ employee }) => [employee.contractId ?? "", ...employee.contractLinks.map(({ warehouseId }) => warehouseId)]))] },
-      ...(scope.role === "SUPERVISOR" && { AND: [contractStockWhere(scope)] }),
+      ...(contractScoped(scope) && { AND: [contractStockWhere(scope)] }),
     }, orderBy: { name: "asc" }, include: { unit: { select: { name: true } } },
   }) : [];
   const selectedQueue = !own && Object.hasOwn(queueLabels, queue) ? queue as QueueKey : "";
@@ -889,7 +889,7 @@ export async function Deliveries({ scope, create, requestId, registered, paper =
           label={paper ? "Salvar e continuar" : request ? "Confirmar entrega" : "Salvar"}
           continueLabel={paper || request ? undefined : "Salvar e continuar"} reset={!request}>
           <DeliveryFields key={employeeId} companyId={companyId} people={people} warehouses={warehouses} stocks={[...totals.values()]} items={items}
-            paper={paper} employeeId={employeeId} requireLinkedContract={scope.role === "SUPERVISOR"} today={inputDay(today)}
+            paper={paper} employeeId={employeeId} requireLinkedContract={contractScoped(scope)} today={inputDay(today)}
             earliest={inputDay(plusDays(today, -deliveryMaxPastDays))} request={request ? {
             name: request.employee.name, equipment: withSize(request.equipment!.name, request.size), needsSize: Boolean(request.equipment!.sizeGrid && !request.size), caExpiredOn: expiredOn(request.equipment!), unitId: request.unitId,
             quantity: request.quantity, minDate: inputDay(brazilDay(request.openedAt)),

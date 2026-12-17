@@ -11,8 +11,8 @@ import { canAdminister, requireScope, type AccessScope } from "@/lib/auth";
 import { attachmentLimit, replacementPhotoTypes } from "@/lib/attachment-limits";
 import { db } from "@/lib/db";
 import { canCloseContract, canTransferStock, contractPending, operatingContracts } from "@/lib/contract-operations";
-import { contractStockWhere, employeeContractsWhere, employeesWhere, managedContracts, unitsWhere } from "@/lib/directory";
-import { canCloseReceipt, canEditEquipment, canSetContractMinimum, canSetStockMinimum, deliveryCorrectionFields, handlesStock, hasPersonalEquipment, operationalDeliveryWhere, ownEmployeeId, requestWhere } from "@/lib/equipment-access";
+import { contractScoped, contractStockWhere, employeeContractsWhere, employeesWhere, managedContracts, unitsWhere } from "@/lib/directory";
+import { canCloseReceipt, canEditEquipment, canSetContractMinimum, canSetUnitMinimum, deliveryCorrectionFields, handlesStock, hasPersonalEquipment, operationalDeliveryWhere, ownEmployeeId, requestWhere } from "@/lib/equipment-access";
 import { brazilDay, caExpired, caExpiredEntryMessage, caExpiredMessage, deliveryMaxPastDays, formatDay, inUseQuantity, jobTitleKey, plusDays, receiptClosureReasons, remainingItemQuantity, replacementReason, retiredConsumed, requestMaxQuantity, retirementLabels, todayInBrazil } from "@/lib/equipment";
 import { closedContractReturn, deliveryOriginLot, itemReturnsToStock, personalUseReturn } from "@/lib/delivery-returns";
 import { openRequestStatuses } from "@/lib/reporting";
@@ -75,6 +75,7 @@ async function mutate(companyId: string, allowed: (scope: AccessScope) => boolea
         include: {
           company: true,
           units: { select: { unitId: true } },
+          contracts: { select: { warehouseId: true } },
           employee: { select: { id: true, unitId: true, contractId: true, active: true,
             contractLinks: { select: { warehouseId: true, manages: true } } } },
         },
@@ -178,7 +179,7 @@ export async function saveWarehouse(companyId: string, warehouseId: string, _: F
       if (!updated.count) return invalid("Registro de estoque indisponível no seu escopo.");
       return;
     }
-    if (scope.role === "SUPERVISOR") return invalid("Peça a um administrador ou gestor para cadastrar o contrato.");
+    if (contractScoped(scope)) return invalid(scope.role === "SUPERVISOR" ? "Peça a um administrador ou gestor para cadastrar o contrato." : "Peça a um administrador para cadastrar o contrato.");
     const unitId = field(data, "unit", "Unidade");
     const unit = await tx.unit.findFirst({ where: { AND: [unitsWhere(scope), { id: unitId, active: true }] } });
     if (!unit) return invalid("Selecione uma unidade ativa no seu escopo.");
@@ -335,7 +336,7 @@ export async function resolveStockTransfer(companyId: string, id: string, cancel
 
 export async function closeContract(companyId: string, id: string, _: FormResult) {
   const result = await mutate(companyId, canCloseContract, async (tx, scope, actorId) => {
-    const contract = await tx.warehouse.findFirst({ where: { companyId, id, active: true, unit: unitsWhere(scope) } });
+    const contract = await tx.warehouse.findFirst({ where: { companyId, id, active: true, ...contractStockWhere(scope), unit: unitsWhere(scope) } });
     if (!contract) return invalid("Contrato indisponível no seu escopo.");
     const pending = await contractPending(tx, companyId, id, contract.unitId);
     if (Object.values(pending).some(Boolean)) return invalid("Resolva as pendências do contrato antes de encerrar.");
@@ -390,7 +391,7 @@ export async function saveContractStockMinimum(companyId: string, warehouseId: s
 }
 
 export async function saveStockMinimum(companyId: string, _: FormResult, data: FormData) {
-  const result = await mutate(companyId, canSetStockMinimum, async (tx, scope, actorId) => {
+  const result = await mutate(companyId, canSetUnitMinimum, async (tx, scope, actorId) => {
     const unitId = field(data, "unit", "Unidade");
     const equipmentId = field(data, "equipment", "Item");
     const raw = text(data, "quantity");
@@ -416,7 +417,7 @@ export async function saveStockMinimum(companyId: string, _: FormResult, data: F
 }
 
 export async function resetStockMinimum(companyId: string, unitId: string, equipmentId: string, size: string, _: FormResult) {
-  return mutate(companyId, canSetStockMinimum, async (tx, scope, actorId) => {
+  return mutate(companyId, canSetUnitMinimum, async (tx, scope, actorId) => {
     const before = await tx.stockMinimum.findFirst({ where: { companyId, unitId, equipmentId, size, unit: unitsWhere(scope) }, select: { quantity: true } });
     if (!before) return;
     await tx.stockMinimum.deleteMany({ where: { companyId, unitId, equipmentId, size, unit: unitsWhere(scope) } });
@@ -842,7 +843,7 @@ export async function registerDelivery(companyId: string, id: string, requestId:
     }
     const proof = await readAttachment(data, "proof");
     const warehouseId = paper ? null : field(data, "warehouse", contractNumberLabel);
-    if (warehouseId && scope.role === "SUPERVISOR" && !managedContracts(scope).includes(warehouseId)) {
+    if (warehouseId && contractScoped(scope) && !managedContracts(scope).includes(warehouseId)) {
       return invalid("Selecione o estoque do seu contrato.");
     }
     if (request?.contractId && warehouseId !== request.contractId) return invalid("Use o estoque do contrato da solicitação.");
@@ -850,7 +851,7 @@ export async function registerDelivery(companyId: string, id: string, requestId:
       unit: { ...unitsWhere(scope), active: true } }, select: { unitId: true } }) : null;
     const linked = warehouseId && (employee.contractId === warehouseId || employee.contractLinks.some((link) => link.warehouseId === warehouseId));
     if (warehouseId && (!warehouse || (request ? request.unitId !== warehouse.unitId :
-      !linked && (scope.role === "SUPERVISOR" || employee.unitId !== warehouse.unitId || employee.contractLinks.length > 0)))) {
+      !linked && (contractScoped(scope) || employee.unitId !== warehouse.unitId || employee.contractLinks.length > 0)))) {
       return invalid("Selecione um contrato disponível para este colaborador.");
     }
     const contractNumber = paper ? field(data, "contractNumber", contractNumberLabel, 120, true) || null : null;
