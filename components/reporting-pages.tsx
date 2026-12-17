@@ -2,12 +2,12 @@ import Link from "next/link";
 import { headers } from "next/headers";
 import { QrCode } from "@/components/qr-code";
 import { notFound } from "next/navigation";
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 import { saveAlertDays } from "@/app/organization-actions";
 import { ActionForm } from "@/components/action-form";
 import { Brand } from "@/components/brand";
 import { Icon } from "@/components/icon";
-import { DashboardUnitSelect, PrintReportActions, ReportTypeSelect } from "@/components/report-controls";
+import { DashboardUnitSelect, PrintLink, PrintReportActions, ReportFilterForm } from "@/components/report-controls";
 import { PageHeading } from "@/components/ui/page-heading";
 import { canAdminister, type AccessScope } from "@/lib/auth";
 import { db } from "@/lib/db";
@@ -19,7 +19,7 @@ import { defaultStockMinimum, minimumSourceLabels, requestStockAvailability, sto
 import { personalEquipmentSummary } from "@/lib/personal-equipment-summary";
 import {
   alertKind, alertLabels, canViewReports, deadlineStatus, listDeadlines, openRequestStatuses,
-  individualReport, individualReportLabel, individualReportRows, reportFilters, reportKind, reportLabels, reportRows,
+  individualReport, individualReportLabel, individualReportRows, periodRange, reportFilters, reportKind, reportLabels, reportPeriods, reportRows, screenReport,
   reportingContracts, reportingEmployees, reportingUnits, unitDeliveryWhere, unitRequestWhere,
   type Deadline, type Query,
 } from "@/lib/reporting";
@@ -515,50 +515,93 @@ export async function Reports({ scope, query }: { scope: AccessScope; query: Que
   const host = requestHeaders.get("x-forwarded-host") ?? requestHeaders.get("host");
   const origin = host ? `${requestHeaders.get("x-forwarded-proto") ?? (host.startsWith("127.0.0.1") || host.startsWith("localhost") ? "http" : "https")}://${host}` : "";
   const [units, contracts, employees] = await Promise.all([reportingUnits(scope), reportingContracts(scope), individual ? reportingEmployees(scope) : []]);
-  const filters = reportFilters(query, units, contracts);
+  // Entregas e pendências usam os atalhos de período; vencimentos, a janela de alerta; "em falta" não tem período; a ficha, datas livres.
+  const usesPeriod = !individual && (kind === "entregas" || kind === "pendencias");
+  const range = usesPeriod ? periodRange(query) : null;
+  const effective = range ? { ...query, inicio: range.inicio || undefined, fim: range.fim || undefined } : query;
+  const filters = reportFilters(effective, units, contracts);
   const { unit, contract, begin, end } = filters;
-  // Com uma unidade escolhida, a lista mostra só os contratos dela.
-  const contractOptions = contracts.filter((option) => !unit || option.unitId === unit);
+  const grouped = query.agrupar === undefined || (Array.isArray(query.agrupar) ? query.agrupar.includes("1") : query.agrupar !== "0");
   const selectedEmployee = typeof query.colaborador === "string" ? query.colaborador : "";
   const people = employees.filter((employee) => !unit || employee.unitId === unit);
   const employee = people.find(({ id }) => id === selectedEmployee);
   const error = filters.error ?? (individual && selectedEmployee && !employees.some(({ id }) => id === selectedEmployee) ?
     "O colaborador não está disponível no seu escopo." : undefined);
   const base = `/${scope.companyId}/relatorios`;
+  const keep = { contrato: contract?.id ?? "", unidade: unit, periodo: range?.period === "mes" ? "" : range?.period ?? "",
+    inicio: range?.period === "datas" ? range.inicio : "", fim: range?.period === "datas" ? range.fim : "", agrupar: grouped ? "" : "0" };
+  const tabHref = (type: string) => base + params({ ...keep, tipo: type === "entregas" ? "" : type });
   const download = `/exportar/${scope.companyId}` + params({
     tipo: kind, unidade: unit, contrato: contract?.id ?? "", inicio: begin ? inputDay(begin) : "", fim: end ? inputDay(end) : "",
   });
-  const data = error || individual ? null : await reportRows(scope, kind, filters);
+  const data = error || individual ? null : await screenReport(scope, kind, filters);
   const sheet = !error && individual && employee ? await individualReportRows(scope, filters, employee.id) : null;
   const period = begin && end ? `${formatDay(begin)} a ${formatDay(end)}` :
     begin ? `A partir de ${formatDay(begin)}` : end ? `Até ${formatDay(end)}` : "Todos os registros";
+  const unitName = unit ? units.find(({ id }) => id === unit)?.name : "";
+  const looseGroup = (group: string) => ["Sem contrato", "Nenhum contrato", "CA do item"].some((label) => group.startsWith(label));
+  const groups = data ? [...new Set(data.rows.map((row) => row.group))]
+    .sort((a, b) => Number(looseGroup(a)) - Number(looseGroup(b)) || a.localeCompare(b, "pt-BR", { numeric: true })) : [];
+  const tabs: [string, string][] = [...Object.entries(reportLabels), [individualReport, "Ficha individual"]];
   return <>
-    <PageHeading title="Relatórios" action={data ? <a className="button primary" href={download}>Exportar CSV</a> :
-      sheet && <PrintReportActions />} />
-    <form action={base} className="filter-bar report-filters">
-      <ReportTypeSelect key={individual ? individualReport : kind} selected={individual ? individualReport : kind}
-        options={[...Object.entries(reportLabels), [individualReport, individualReportLabel]]} individual={individualReport} />
-      <UnitSelect units={units} selected={unit} />
-      <ContractSelect contracts={contractOptions} selected={contract?.id ?? ""} />
-      {(individual || kind !== "compras") && <>
-        <label className="field">Data inicial<input name="inicio" type="date" defaultValue={begin && inputDay(begin)} /></label>
-        <label className="field">Data final<input name="fim" type="date" defaultValue={end && inputDay(end)} /></label>
-      </>}
-      {individual && <label className="field">Colaborador<select key={employee?.id ?? unit} name="colaborador" defaultValue={employee?.id ?? ""}>
+    <header className="report-head">
+      <h1>Relatórios</h1>
+      <p>O que aconteceu em cada contrato, no período escolhido.</p>
+    </header>
+    <nav className="report-tabs" aria-label="Relatório">
+      {tabs.map(([type, label]) => <Link key={type} href={tabHref(type)} aria-current={(individual ? individualReport : kind) === type ? "page" : undefined}>{label}</Link>)}
+    </nav>
+    {individual ? <form action={base} className="report-bar report-bar-filters">
+      <input type="hidden" name="tipo" value={individualReport} />
+      <label className="field">Colaborador<select key={employee?.id ?? unit} name="colaborador" defaultValue={employee?.id ?? ""}>
         <option value="">Selecione um colaborador</option>
         {people.map((person) => <option key={person.id} value={person.id}>{person.name} · {person.registration}</option>)}
-      </select></label>}
-      <div className="filter-actions"><button className="button" type="submit">{individual ? "Gerar ficha" : "Filtrar"}</button></div>
-    </form>
+      </select></label>
+      <label className="field">Data inicial<input name="inicio" type="date" defaultValue={begin && inputDay(begin)} /></label>
+      <label className="field">Data final<input name="fim" type="date" defaultValue={end && inputDay(end)} /></label>
+      <div className="filter-actions"><button className="button" type="submit">Gerar ficha</button>{sheet && <PrintReportActions />}</div>
+    </form> : <div className="report-bar">
+      <ReportFilterForm action={base}>
+        {kind !== "entregas" && <input type="hidden" name="tipo" value={kind} />}
+        {unit && <input type="hidden" name="unidade" value={unit} />}
+        <label><span className="sr-only">{contractNumberLabel}</span><select name="contrato" defaultValue={contract?.id ?? ""} aria-label={contractNumberLabel}>
+          <option value="">Todos os contratos</option>
+          {contracts.filter((option) => !unit || option.unitId === unit).map((option) => <option value={option.id} key={option.id}>
+            {option.contractNumber} · {option.unit.name}{option.active ? "" : " (encerrado)"}</option>)}
+        </select></label>
+        {range && <label><span className="sr-only">Período</span><select name="periodo" defaultValue={range.period} aria-label="Período">
+          {Object.entries(reportPeriods).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </select></label>}
+        {range?.period === "datas" && <>
+          <label><span className="sr-only">Data inicial</span><input name="inicio" type="date" aria-label="Data inicial" defaultValue={range.inicio} /></label>
+          <label><span className="sr-only">Data final</span><input name="fim" type="date" aria-label="Data final" defaultValue={range.fim} /></label>
+          <button className="button" type="submit">Aplicar</button>
+        </>}
+        {/* Desmarcada, só o "0" é enviado; marcada, vão "0" e "1" e o relatório agrupa. */}
+        <input type="hidden" name="agrupar" value="0" />
+        <label className="report-toggle"><input type="checkbox" name="agrupar" value="1" defaultChecked={grouped} />Agrupar por contrato</label>
+        <noscript><button className="button" type="submit">Filtrar</button></noscript>
+      </ReportFilterForm>
+      {data && <div className="report-links"><a className="text-action" href={download}>Exportar CSV</a><PrintLink /></div>}
+    </div>}
+    {unitName && !individual && <p className="report-note">Unidade: {unitName} · <Link className="text-action" href={base + params({ ...keep, unidade: "", tipo: kind === "entregas" ? "" : kind })}>ver todas</Link></p>}
     {error && <p className="feedback error" role="alert">{error}</p>}
-    {!individual && kind === "pendencias" && <p className="report-hint">Solicitações em aberto e recebimentos a confirmar.</p>}
-    {!individual && kind === "vencimentos" && <p className="report-hint">Sem data final, o relatório usa a janela de alerta da empresa.</p>}
-    {!individual && kind === "compras" && <p className="report-hint">Pedidos aguardando entrega mais o que falta para o estoque mínimo, por contrato, item e tamanho. A coluna Comprar já desconta o que há em estoque.</p>}
-    {data && <section className="panel" aria-label={reportLabels[kind]}>
-      <p className="report-count">{data.rows.length} {data.rows.length === 1 ? "registro" : "registros"}
-        {data.rows.length > 200 && " · A tela exibe os primeiros 200. O CSV inclui todos os resultados."}</p>
-      <ReportTable data={data} label={reportLabels[kind]} />
-    </section>}
+    {data && <>
+      <p className="report-totals">{data.totals.map(([value, label], index) => <span key={label}>{index > 0 && " · "}<strong>{value}</strong> {label}</span>)}</p>
+      <section className="report-sheet" aria-label={reportLabels[kind]}>
+        {data.rows.length ? <table className="report-table" aria-label={reportLabels[kind]}>
+          <thead><tr>{data.columns.map((column) => <th key={column} scope="col">{column}</th>)}</tr></thead>
+          <tbody>{(grouped ? groups : [""]).map((group) => <Fragment key={group || "todos"}>
+            {grouped && <tr className="report-group"><th colSpan={4} scope="rowgroup">{group}
+              <span>{data.rows.find((row) => row.group === group)?.unit}</span></th></tr>}
+            {data.rows.filter((row) => !grouped || row.group === group).map((row, index) => <tr key={index}>
+              {row.cells.map((cell, position) => <td key={position} data-column={data.columns[position]}>
+                {position === 3 && row.pending ? <span className="report-pending">{cell}</span> : cell}</td>)}
+            </tr>)}
+          </Fragment>)}</tbody>
+        </table> : <p className="empty">Nada neste período.</p>}
+      </section>
+    </>}
     {individual && !error && !employee && <p className="empty panel">Selecione um colaborador e clique em Gerar ficha.</p>}
     {sheet && employee && <section className="panel epi-print-sheet" aria-labelledby="epi-sheet-heading">
       <header className="epi-sheet-heading">

@@ -464,3 +464,43 @@ test("login: só tentativas erradas bloqueiam e a senha temporária libera na ho
     expect((await db.user.findUniqueOrThrow({ where: { id: s.employeeAccount.id } })).mustChangePassword).toBe(false);
   } finally { await db.$disconnect(); }
 });
+
+test("relatórios: abas em texto, agrupar por contrato e período por atalho", async ({ page }) => {
+  test.setTimeout(90_000);
+  const db = testDb();
+  try {
+    const s = await seedScenario(db);
+    const admin = await createAdmin(db, companyId, s.tag);
+    const other = await db.warehouse.create({ data: { companyId, unitId: s.unit.id, name: `REL ${s.tag}`, contractNumber: `REL-${s.tag}` } });
+    await db.stock.create({ data: { companyId, warehouseId: other.id, lotId: s.uniform.lot.id, quantity: 3 } });
+    const deliver = (warehouseId: string, deliveredAt: Date) => db.delivery.create({ data: { companyId, id: randomUUID(), employeeId: s.worker.id,
+      equipmentId: s.uniform.item.id, warehouseId, lotId: s.uniform.lot.id, actorId: s.operator.id, quantity: 1, deliveredAt } });
+    await deliver(s.warehouse.id, todayInBrazil());
+    await deliver(other.id, todayInBrazil());
+    await deliver(other.id, plusDays(todayInBrazil(), -200));
+    await login(page, admin);
+    await page.goto("/tsa/relatorios");
+    const tabs = page.getByRole("navigation", { name: "Relatório" });
+    await expect(tabs.getByRole("link")).toHaveText(["Entregas", "Pendências", "Vencimentos", "Em falta", "Ficha individual"]);
+    await expect(tabs.getByRole("link", { name: "Entregas" })).toHaveAttribute("aria-current", "page");
+    // Este mês: as duas entregas de hoje, cada uma no grupo do seu contrato.
+    const mine = page.locator("tbody tr:not(.report-group)").filter({ hasText: s.uniform.item.name });
+    await expect(mine).toHaveCount(2);
+    await expect(page.locator(".report-group").filter({ hasText: `REL-${s.tag}` })).toHaveCount(1);
+    await expect(page.locator(".report-totals")).toContainText("aguardando confirmação");
+    // Desagrupar: some o título dos grupos, a lista continua.
+    await page.getByLabel("Agrupar por contrato").uncheck();
+    await expect(page).toHaveURL(/agrupar=0/);
+    await expect(page.locator(".report-group")).toHaveCount(0);
+    await expect(mine).toHaveCount(2);
+    // Todo o período inclui a entrega antiga; o contrato filtra.
+    await page.getByLabel("Período").selectOption("todos");
+    await expect(mine).toHaveCount(3);
+    await page.getByLabel("Número do contrato").selectOption(other.id);
+    await expect(mine).toHaveCount(2);
+    // A aba leva os filtros escolhidos.
+    await tabs.getByRole("link", { name: "Em falta" }).click();
+    await expect(page).toHaveURL(new RegExp(`tipo=compras.*contrato=${other.id}|contrato=${other.id}.*tipo=compras`));
+    await expect(tabs.getByRole("link", { name: "Em falta" })).toHaveAttribute("aria-current", "page");
+  } finally { await db.$disconnect(); }
+});

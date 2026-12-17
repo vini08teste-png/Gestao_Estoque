@@ -104,11 +104,11 @@ test("relatório filtra pelo número do contrato, na tela e no CSV", async ({ pa
     const contract = page.getByLabel("Número do contrato");
     await expect(contract.locator("option")).toContainText([`OUT-${s.tag}`]);
     await expect(contract.locator("option", { hasText: `FORA ${s.tag}` })).toHaveCount(0);
+    // O filtro aplica ao escolher, sem botão; o contrato aparece no título do grupo.
     await contract.selectOption(other.id);
-    await page.getByRole("button", { name: "Filtrar" }).click();
     await expect(page).toHaveURL(new RegExp(`contrato=${other.id}`));
     await expect(rows).toHaveCount(1);
-    await expect(rows).toContainText(`OUT-${s.tag}`);
+    await expect(page.locator(".report-group")).toContainText(`OUT-${s.tag}`);
     const csv = await (await page.request.get(await page.getByRole("link", { name: "Exportar CSV" }).getAttribute("href") ?? "")).text();
     expect(csv).toContain(`OUT-${s.tag}`);
     expect(csv).not.toContain(s.warehouse.contractNumber!);

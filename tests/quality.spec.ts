@@ -260,7 +260,7 @@ test("restringe histórico, exportação, comprovantes e pedidos à empresa e à
   expect((await page.request.get("/exportar/lynx")).status()).toBe(404);
   expect((await page.request.get("/lynx/relatorios")).status()).toBe(404);
   await page.goto("/tsa/relatorios");
-  await page.getByLabel("Relatório", { exact: true }).selectOption("ficha");
+  await page.getByRole("navigation", { name: "Relatório" }).getByRole("link", { name: "Ficha individual" }).click();
   await expect(page.getByLabel("Colaborador").locator(`option[value="${scenario.outside.id}"]`)).toHaveCount(0);
   await page.goto(`/tsa/relatorios?tipo=ficha&colaborador=${scenario.outside.id}`);
   await expect(page.getByRole("main").getByRole("alert")).toHaveText("O colaborador não está disponível no seu escopo.");
@@ -1155,16 +1155,17 @@ test("troca registra a data de devolução e conserva o saldo do item recebido p
   } });
   expect(await balance()).toBe(3);
   // A data de devolução aparece no relatório de entregas e na ficha (o histórico não tem mais a coluna "Situação do item").
-  await page.goto("/tsa/relatorios");
+  // Na tela, Entregas é enxuta (colaborador, item, data, recebimento); a data de devolução fica no CSV e na ficha.
+  await page.goto("/tsa/relatorios?periodo=todos");
   const deliveries = page.getByRole("table", { name: "Entregas" });
   const delivery = deliveries.getByRole("row").filter({ hasText: originalItem.name });
-  await expect(delivery.locator('[data-column="Colaborador"]')).toContainText(scenario.worker.registration, { ignoreCase: true });
-  await expect(delivery.locator('[data-column="Data de devolução"]')).toHaveText("11/04/2025");
+  await expect(delivery.locator('[data-column="Colaborador"]')).toContainText(scenario.worker.name, { ignoreCase: true });
+  await expect(delivery.locator('[data-column="Data"]')).toHaveText("07/04/2025");
   await expect(deliveries.getByRole("columnheader", { name: "Almoxarifado" })).toHaveCount(0);
   const csv = await (await page.request.get("/exportar/tsa")).text();
   expect(csv).toContain('"Número do contrato";"Data de entrega";"Data de devolução"');
   expect(csv).toContain('"07/04/2025";"11/04/2025"');
-  await page.getByLabel("Relatório", { exact: true }).selectOption("ficha");
+  await page.getByRole("navigation", { name: "Relatório" }).getByRole("link", { name: "Ficha individual" }).click();
   await page.getByLabel("Colaborador").selectOption(scenario.worker.id);
   await page.getByRole("button", { name: "Gerar ficha" }).click();
   const sheet = page.getByRole("region", { name: "Ficha individual de controle de EPIs" });
@@ -1176,7 +1177,7 @@ test("troca registra a data de devolução e conserva o saldo do item recebido p
   await expect(sheet.getByText("Setor")).toHaveCount(0);
   await page.emulateMedia({ media: "print" });
   await expect(sheet).toBeVisible();
-  await expect(page.getByLabel("Relatório", { exact: true })).toBeHidden();
+  await expect(page.getByRole("navigation", { name: "Relatório" })).toBeHidden();
   const pdf = await page.pdf({ preferCSSPageSize: true });
   expect(pdf.subarray(0, 5).toString()).toBe("%PDF-");
   await page.emulateMedia({ media: "screen" });
