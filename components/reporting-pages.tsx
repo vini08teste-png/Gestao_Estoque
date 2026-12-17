@@ -7,6 +7,7 @@ import { saveAlertDays } from "@/app/organization-actions";
 import { ActionForm } from "@/components/action-form";
 import { Brand } from "@/components/brand";
 import { Icon } from "@/components/icon";
+import { ContractSelect as ContractSearch } from "@/components/contract-select";
 import { DashboardUnitSelect, PrintLink, PrintReportActions, ReportFilterForm } from "@/components/report-controls";
 import { PageHeading } from "@/components/ui/page-heading";
 import { canAdminister, type AccessScope } from "@/lib/auth";
@@ -564,11 +565,9 @@ export async function Reports({ scope, query }: { scope: AccessScope; query: Que
       <ReportFilterForm action={base}>
         {kind !== "entregas" && <input type="hidden" name="tipo" value={kind} />}
         {unit && <input type="hidden" name="unidade" value={unit} />}
-        <label><span className="sr-only">{contractNumberLabel}</span><select name="contrato" defaultValue={contract?.id ?? ""} aria-label={contractNumberLabel}>
-          <option value="">Todos os contratos</option>
-          {contracts.filter((option) => !unit || option.unitId === unit).map((option) => <option value={option.id} key={option.id}>
-            {option.contractNumber} · {option.unit.name}{option.active ? "" : " (encerrado)"}</option>)}
-        </select></label>
+        <ContractSearch name="contrato" label={contractNumberLabel} hideLabel submitOnChoose selected={contract?.id ?? ""} placeholder="Todos os contratos"
+          options={contracts.filter((option) => !unit || option.unitId === unit).map((option) =>
+            [option.id, `${option.contractNumber} · ${option.unit.name}${option.active ? "" : " (encerrado)"}`] as [string, string])} />
         {range && <label><span className="sr-only">Período</span><select name="periodo" defaultValue={range.period} aria-label="Período">
           {Object.entries(reportPeriods).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select></label>}

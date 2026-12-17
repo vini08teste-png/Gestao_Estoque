@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import type { Role } from "@/generated/prisma/enums";
+import { ContractPicker } from "@/components/contract-picker";
 import { assignableRoles, employeeCompanyName, roles } from "@/lib/organization";
 
 export function AccessScopeFields({ employees, companyName, units, contracts, defaults }: {
@@ -48,16 +49,7 @@ export function AccessScopeFields({ employees, companyName, units, contracts, de
           <span><strong>Contratos específicos</strong><small>Só os contratos marcados, mesmo que fiquem em unidades diferentes.</small></span></label>
       </div>
       {byContract && <>
-        <div className="contract-tree">{units.filter((unit) => contracts.some(({ unitId }) => unitId === unit.id)).map((unit) => <div key={unit.id}>
-          <strong>{unit.name}</strong>
-          {contracts.filter(({ unitId }) => unitId === unit.id).map((contract) => <label className="check" key={contract.id}>
-            <input type="checkbox" name="contracts" value={contract.id} checked={selectedContracts.includes(contract.id)}
-              onChange={(event) => {
-                const checked = event.target.checked;
-                setSelectedContracts((ids) => checked ? [...ids, contract.id] : ids.filter((id) => id !== contract.id));
-              }} /> {contract.contractNumber}
-          </label>)}
-        </div>)}</div>
+        <ContractPicker units={units} contracts={contracts} selected={selectedContracts} onChange={setSelectedContracts} />
         <p className="access-summary" role="status">{selectedContracts.length
           ? `${selectedContracts.length === 1 ? "1 contrato" : `${selectedContracts.length} contratos`} em ${chosenUnits.size === 1 ? "1 unidade" : `${chosenUnits.size} unidades`}. O gestor verá só esses contratos e as pessoas deles.`
           : "Marque pelo menos um contrato."}</p>

@@ -1,6 +1,7 @@
 import { Fragment } from "react";
 import Link from "next/link";
 import type { ReactNode } from "react";
+import { ContractSelect } from "@/components/contract-select";
 import { Icon } from "@/components/icon";
 import { MoreFilters } from "@/components/more-filters";
 import { TeamMemberTabs } from "@/components/team-member-tabs";
@@ -244,7 +245,7 @@ export async function TeamOverview({ scope, people, search, status, filters }: {
         <input name="q" type="search" maxLength={80} defaultValue={search} placeholder="Nome, matrícula ou terceirizada" />
       </label>
       <FilterSelect label="Pendências" name="pendencia" selected={pending} options={Object.entries(pendingOptions)} placeholder="Todas" />
-      <FilterSelect label="Contrato" name="contrato" selected={contract} options={contracts} placeholder="Todos os meus contratos" />
+      <ContractSelect label="Contrato" name="contrato" selected={contract} options={contracts} placeholder="Todos os meus contratos" />
       <MoreFilters active={[unit, status].filter(Boolean).length}>
         <FilterSelect label="Unidade" name="unidade" selected={unit} options={units} placeholder="Todas" />
         <FilterSelect label="Situação" name="status" selected={status} options={[["ativo", "Ativo"], ["inativo", "Inativo"]]} placeholder="Todas" />

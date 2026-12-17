@@ -478,6 +478,9 @@ test("relatórios: abas em texto, agrupar por contrato e período por atalho", a
     await deliver(s.warehouse.id, todayInBrazil());
     await deliver(other.id, todayInBrazil());
     await deliver(other.id, plusDays(todayInBrazil(), -200));
+    // Mais de 40 contratos: garante o campo de busca no lugar do menu.
+    await db.warehouse.createMany({ data: Array.from({ length: 41 }, (_, index) =>
+      ({ companyId, unitId: s.unit.id, name: `Massa ${s.tag} ${index}`, contractNumber: `MASSA-${s.tag}-${String(index).padStart(2, "0")}` })) });
     const ca = `CA${s.tag}`.slice(0, 12);
     await db.equipment.update({ where: { companyId_id: { companyId, id: s.uniform.item.id } }, data: { certificate: ca } });
     await login(page, admin);
@@ -498,8 +501,13 @@ test("relatórios: abas em texto, agrupar por contrato e período por atalho", a
     // Todo o período inclui a entrega antiga; o contrato filtra.
     await page.getByLabel("Período").selectOption("todos");
     await expect(mine).toHaveCount(3);
-    await page.getByLabel("Número do contrato").selectOption(other.id);
+    // Muitos contratos: o menu vira busca; digita parte do número e escolhe.
+    await expect(page.locator('select[name="contrato"]')).toHaveCount(0);
+    await page.getByRole("combobox", { name: "Número do contrato" }).fill(`REL-${s.tag}`);
+    await page.getByRole("option", { name: new RegExp(`REL-${s.tag}`) }).click();
+    await expect(page).toHaveURL(new RegExp(`contrato=${other.id}`));
     await expect(mine).toHaveCount(2);
+    await expect(page.getByRole("combobox", { name: "Número do contrato" })).toHaveValue(new RegExp(`REL-${s.tag}`));
     // A aba leva os filtros escolhidos.
     await tabs.getByRole("link", { name: "Em falta" }).click();
     await expect(page).toHaveURL(new RegExp(`tipo=compras.*contrato=${other.id}|contrato=${other.id}.*tipo=compras`));

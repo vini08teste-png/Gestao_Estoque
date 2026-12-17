@@ -36,7 +36,8 @@ export function PrintReportActions() {
 export function ReportFilterForm({ action, children }: { action: string; children: ReactNode }) {
   return <form action={action} className="report-bar-filters" onChange={({ currentTarget, target }) => {
     // Datas escolhidas à mão só aplicam no botão, para não recarregar a cada dígito.
-    if (target instanceof HTMLInputElement && target.type === "date") return;
+    // Busca de contrato (muitos contratos): aplica ao escolher na lista, não a cada letra.
+    if (target instanceof HTMLInputElement && (target.type === "date" || target.type === "search")) return;
     currentTarget.requestSubmit();
   }}>
     {children}

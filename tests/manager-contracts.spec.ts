@@ -25,14 +25,30 @@ test("gestor por contratos: vê só os contratos marcados, mesmo em unidades dif
     const spareLot = await db.equipmentLot.create({ data: { companyId, equipmentId: spareItem.id, code: s.tag } });
     await db.stock.create({ data: { companyId, warehouseId: spare.id, lotId: spareLot.id, quantity: 7 } });
     const outsideContract = await db.warehouse.findFirstOrThrow({ where: { companyId, unitId: s.outsideUnit.id } });
+    // Unidade com muitos contratos, para o seletor em modo "muitos contratos".
+    const bulkUnit = await db.unit.create({ data: { companyId, name: `Massa ${s.tag}` } });
+    await db.warehouse.createMany({ data: Array.from({ length: 45 }, (_, index) =>
+      ({ companyId, unitId: bulkUnit.id, name: `Massa ${s.tag} ${index}`, contractNumber: `M${String(index).padStart(3, "0")}-${s.tag}` })) });
 
     // Administrador: troca o gestor de "Unidades inteiras" para "Contratos específicos".
     await login(page, admin);
     await page.goto(`/tsa/usuarios?edit=${s.manager.id}`);
     await page.getByRole("radio", { name: /Contratos específicos/ }).check();
     await expect(page.getByRole("status").filter({ hasText: "Marque pelo menos um contrato." })).toBeVisible();
+    // Muitos contratos: unidades recolhidas, com contagem; abrir, buscar e "Marcar todos".
+    const bulk = page.getByRole("region", { name: `Massa ${s.tag}` });
+    await expect(bulk).toContainText("45 contratos");
+    await expect(bulk.getByRole("checkbox")).toHaveCount(0);
+    await bulk.getByRole("button", { name: `Massa ${s.tag}` }).click();
+    await expect(bulk.getByRole("checkbox")).toHaveCount(45);
+    await bulk.getByRole("button", { name: "Marcar todos" }).click();
+    await expect(bulk).toContainText("45 marcados");
+    await expect(page.getByText("45 contratos em 1 unidade.")).toBeVisible();
+    await page.getByRole("button", { name: "Limpar", exact: true }).click();
+    await page.getByLabel("Buscar contrato ou unidade").fill(s.tag);
     await page.getByRole("checkbox", { name: `CTR ${s.tag}` }).check();
     await page.getByRole("checkbox", { name: `FORA ${s.tag}` }).check();
+    await expect(page.getByRole("button", { name: `Tirar FORA ${s.tag}` })).toBeVisible();
     await expect(page.getByText("2 contratos em 2 unidades.")).toBeVisible();
     await page.getByRole("button", { name: "Salvar", exact: true }).click();
     await expect(page).toHaveURL(/\/tsa\/usuarios(\?|$)/);
@@ -46,6 +62,8 @@ test("gestor por contratos: vê só os contratos marcados, mesmo em unidades dif
     // Reabrir a edição mantém a escolha.
     await page.goto(`/tsa/usuarios?edit=${s.manager.id}`);
     await expect(page.getByRole("radio", { name: /Contratos específicos/ })).toBeChecked();
+    await expect(page.getByRole("button", { name: `Tirar CTR ${s.tag}` })).toBeVisible();
+    await page.getByLabel("Buscar contrato ou unidade").fill(`SOBRA-${s.tag}`);
     await expect(page.getByRole("checkbox", { name: `SOBRA-${s.tag}` })).not.toBeChecked();
     await page.locator(".sidebar").getByRole("button", { name: "Sair" }).click();
     await expect(page).toHaveURL(/\/login$/);
