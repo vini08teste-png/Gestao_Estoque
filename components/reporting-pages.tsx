@@ -592,11 +592,16 @@ export async function Reports({ scope, query }: { scope: AccessScope; query: Que
         {data.rows.length ? <table className="report-table" aria-label={reportLabels[kind]}>
           <thead><tr>{data.columns.map((column) => <th key={column} scope="col">{column}</th>)}</tr></thead>
           <tbody>{(grouped ? groups : [""]).map((group) => <Fragment key={group || "todos"}>
-            {grouped && <tr className="report-group"><th colSpan={4} scope="rowgroup">{group}
+            {grouped && <tr className="report-group"><th colSpan={data.columns.length} scope="rowgroup">{group}
               <span>{data.rows.find((row) => row.group === group)?.unit}</span></th></tr>}
             {data.rows.filter((row) => !grouped || row.group === group).map((row, index) => <tr key={index}>
-              {row.cells.map((cell, position) => <td key={position} data-column={data.columns[position]}>
-                {position === 3 && row.pending ? <span className="report-pending">{cell}</span> : cell}</td>)}
+              {row.cells.map((cell, position) => {
+                const { text, note } = typeof cell === "string" ? { text: cell, note: undefined } : cell;
+                const last = position === row.cells.length - 1;
+                return <td key={position} data-column={data.columns[position]}>
+                  {last && row.pending ? <span className="report-pending">{text}</span> : text}
+                  {note && <small className="report-cell-note">{note}</small>}</td>;
+              })}
             </tr>)}
           </Fragment>)}</tbody>
         </table> : <p className="empty">Nada neste período.</p>}

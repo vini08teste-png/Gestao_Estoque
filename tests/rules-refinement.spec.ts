@@ -478,6 +478,8 @@ test("relatórios: abas em texto, agrupar por contrato e período por atalho", a
     await deliver(s.warehouse.id, todayInBrazil());
     await deliver(other.id, todayInBrazil());
     await deliver(other.id, plusDays(todayInBrazil(), -200));
+    const ca = `CA${s.tag}`.slice(0, 12);
+    await db.equipment.update({ where: { companyId_id: { companyId, id: s.uniform.item.id } }, data: { certificate: ca } });
     await login(page, admin);
     await page.goto("/tsa/relatorios");
     const tabs = page.getByRole("navigation", { name: "Relatório" });
@@ -502,5 +504,15 @@ test("relatórios: abas em texto, agrupar por contrato e período por atalho", a
     await tabs.getByRole("link", { name: "Em falta" }).click();
     await expect(page).toHaveURL(new RegExp(`tipo=compras.*contrato=${other.id}|contrato=${other.id}.*tipo=compras`));
     await expect(tabs.getByRole("link", { name: "Em falta" })).toHaveAttribute("aria-current", "page");
+    // Todas as abas mostram o CA do produto.
+    for (const name of ["Entregas", "Pendências", "Vencimentos", "Em falta"]) {
+      await tabs.getByRole("link", { name }).click();
+      await expect(tabs.getByRole("link", { name })).toHaveAttribute("aria-current", "page");
+      const table = page.locator(".report-table");
+      if (await table.count()) await expect(table.getByRole("columnheader", { name: "CA", exact: true })).toBeVisible();
+    }
+    await tabs.getByRole("link", { name: "Entregas" }).click();
+    await expect(page.locator("tbody tr:not(.report-group)").filter({ hasText: s.uniform.item.name }).first()
+      .locator('[data-column="CA"]')).toHaveText(ca);
   } finally { await db.$disconnect(); }
 });

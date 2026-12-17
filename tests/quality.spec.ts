@@ -1160,7 +1160,8 @@ test("troca registra a data de devolução e conserva o saldo do item recebido p
   const deliveries = page.getByRole("table", { name: "Entregas" });
   const delivery = deliveries.getByRole("row").filter({ hasText: originalItem.name });
   await expect(delivery.locator('[data-column="Colaborador"]')).toContainText(scenario.worker.name, { ignoreCase: true });
-  await expect(delivery.locator('[data-column="Data"]')).toHaveText("07/04/2025");
+  await expect(delivery.locator('[data-column="Entregue em"]')).toHaveText("07/04/2025");
+  await expect(delivery.locator('[data-column="CA"]')).not.toBeEmpty();
   await expect(deliveries.getByRole("columnheader", { name: "Almoxarifado" })).toHaveCount(0);
   const csv = await (await page.request.get("/exportar/tsa")).text();
   expect(csv).toContain('"Número do contrato";"Data de entrega";"Data de devolução"');

@@ -318,30 +318,42 @@ async function purchaseRows(scope: AccessScope, filters: Filters): Promise<Table
   };
 }
 
-/** Linha da tela de Relatórios: o grupo é o contrato; as quatro colunas mudam por relatório. A exportação continua completa. */
-export type ScreenRow = { group: string; unit: string; cells: [string, string, string, string]; pending: boolean };
-export type ScreenReport = { columns: [string, string, string, string]; rows: ScreenRow[]; totals: [number, string][] };
+/** Linha da tela de Relatórios: o grupo é o contrato; cada relatório tem suas colunas, sempre com o CA. A exportação continua completa. */
+export type ScreenCell = string | { text: string; note?: string };
+export type ScreenRow = { group: string; unit: string; cells: ScreenCell[]; pending: boolean };
+export type ScreenReport = { columns: string[]; rows: ScreenRow[]; totals: [number, string][] };
 
-const deliveryStatus = (row: Awaited<ReturnType<typeof deliveredItems>>[number]) =>
+type DeliveredItem = Awaited<ReturnType<typeof deliveredItems>>[number];
+const deliveryStatus = (row: DeliveredItem) =>
   row.receiptClosureReason ? administrativelyClosedReceipt : row.returnedQuantity === row.quantity ? "Devolvido" :
     row.receipt?.historical ? historicalReceiptLabel : row.receipt ? "Confirmado" : !row.stock ? "Entrega anterior" : "Aguardando confirmação";
-const itemText = (name: string, size: string | null | undefined, quantity: number, unit: string | null | undefined) =>
-  `${withSize(name, size ?? "")} · ${quantity} ${measureUnitLabel(unit).toLocaleLowerCase("pt-BR")}`;
+const quantityText = (quantity: number, unit: string | null | undefined) => `${quantity} ${measureUnitLabel(unit).toLocaleLowerCase("pt-BR")}`;
+const person = (employee: { name: string; registration?: string | null }): ScreenCell =>
+  ({ text: employee.name, note: employee.registration ? `Mat. ${employee.registration}` : undefined });
+const deliveryGroup = (row: DeliveredItem) => ({ group: row.contractNumber ?? row.stock?.warehouse.contractNumber ?? "Sem contrato",
+  unit: row.stock?.warehouse.unit.name ?? row.historicalContract?.unit.name ?? row.employee.unit.name });
+const sinceText = (days: number) => days <= 0 ? "Hoje" : days === 1 ? "1 dia" : `${days} dias`;
 const plural = (count: number, one: string, many: string) => [count, count === 1 ? one : many] as [number, string];
 
 export async function screenReport(scope: AccessScope, kind: ReportKind, filters: Filters): Promise<ScreenReport> {
   const { unit, contract, begin, end } = filters;
+  const today = todayInBrazil();
   const inPeriod = (date: Date) => (!begin || date >= begin) && (!end || date <= end);
   if (kind === "entregas") {
     const rows = (await deliveredItems(scope, filters, kind)).map((row) => {
       const status = deliveryStatus(row);
-      return { group: row.contractNumber ?? row.stock?.warehouse.contractNumber ?? "Sem contrato",
-        unit: row.stock?.warehouse.unit.name ?? row.historicalContract?.unit.name ?? row.employee.unit.name,
-        cells: [row.employee.name, itemText(row.equipment.name, row.size, row.quantity, row.equipment.measureUnit), formatDay(row.deliveredAt), status] as [string, string, string, string],
-        pending: status === "Aguardando confirmação" };
+      const code = row.receipt?.acceptance?.code ?? row.receipt?.verificationCode;
+      const confirmed = row.receipt && !row.receipt.historical ? [formatDay(brazilDay(row.receipt.confirmedAt)), code && `cód. ${code}`].filter(Boolean).join(" · ") : undefined;
+      const returned = [...new Set([...row.returns, ...row.independentReturns].map(({ returnedAt }) => formatDay(returnedAt)))];
+      return { ...deliveryGroup(row), pending: status === "Aguardando confirmação", cells: [
+        person(row.employee), withSize(row.equipment.name, row.size), caText(row.equipment.certificate), quantityText(row.quantity, row.equipment.measureUnit),
+        formatDay(row.deliveredAt),
+        returned.length ? { text: returned.join(", "), note: row.returnedQuantity < row.quantity ? `${row.returnedQuantity} de ${row.quantity}` : undefined } : "—",
+        { text: status, note: confirmed },
+      ] };
     });
-    return { columns: ["Colaborador", "Item", "Data", "Recebimento"], rows, totals: [
-      plural(rows.length, "entrega", "entregas"), plural(new Set(rows.map((row) => row.cells[0])).size, "colaborador", "colaboradores"),
+    return { columns: ["Colaborador", "Item", "CA", "Qtd.", "Entregue em", "Devolução", "Recebimento"], rows, totals: [
+      plural(rows.length, "entrega", "entregas"), plural(new Set(rows.map((row) => (row.cells[0] as { text: string }).text)).size, "colaborador", "colaboradores"),
       plural(rows.filter((row) => row.pending).length, "aguardando confirmação", "aguardando confirmação")] };
   }
   if (kind === "pendencias") {
@@ -349,43 +361,44 @@ export async function screenReport(scope: AccessScope, kind: ReportKind, filters
       db.equipmentRequest.findMany({
         where: { ...unitRequestWhere(scope, unit), ...(contract && { contractId: contract.id }), status: { in: [...openRequestStatuses()] } },
         select: { openedAt: true, requestedItem: true, status: true, quantity: true, size: true, unit: { select: { name: true } },
-          contract: { select: { contractNumber: true } }, employee: { select: { name: true } }, equipment: { select: { name: true, measureUnit: true } } },
+          contract: { select: { contractNumber: true } }, employee: { select: { name: true, registration: true } },
+          equipment: { select: { name: true, certificate: true, measureUnit: true } } },
       }),
       deliveredItems(scope, filters, "pendencias"),
     ]);
+    const opened = requests.filter((row) => inPeriod(brazilDay(row.openedAt)));
     const rows = [
-      ...requests.filter((row) => inPeriod(brazilDay(row.openedAt))).map((row) => ({ date: row.openedAt, row: {
+      ...opened.map((row) => { const since = brazilDay(row.openedAt); return { date: since, row: {
         group: row.contract?.contractNumber ?? "Sem contrato", unit: row.unit.name, pending: row.status === "WAITING_DELIVERY",
-        cells: [row.employee.name, itemText(row.equipment?.name ?? row.requestedItem ?? "", row.size, row.quantity, row.equipment?.measureUnit),
-          formatDay(brazilDay(row.openedAt)), `Pedido · ${requestLabels[row.status]}`] as [string, string, string, string] } })),
-      ...receipts.map((row) => ({ date: row.deliveredAt, row: {
-        group: row.contractNumber ?? row.stock?.warehouse.contractNumber ?? "Sem contrato",
-        unit: row.stock?.warehouse.unit.name ?? row.historicalContract?.unit.name ?? row.employee.unit.name, pending: true,
-        cells: [row.employee.name, itemText(row.equipment.name, row.size, row.quantity, row.equipment.measureUnit), formatDay(row.deliveredAt),
-          "Confirmação de recebimento"] as [string, string, string, string] } })),
-    ].sort((a, b) => b.date.getTime() - a.date.getTime()).map(({ row }) => row);
-    return { columns: ["Colaborador", "O que falta", "Desde", "Tipo"], rows, totals: [
-      plural(requests.filter((row) => inPeriod(brazilDay(row.openedAt))).length, "pedido em aberto", "pedidos em aberto"),
-      plural(receipts.length, "confirmação pendente", "confirmações pendentes")] };
+        cells: [person(row.employee), withSize(row.equipment?.name ?? row.requestedItem ?? "", row.size), caText(row.equipment?.certificate),
+          quantityText(row.quantity, row.equipment?.measureUnit), formatDay(since), sinceText(daysTo(today, since)),
+          { text: requestLabels[row.status], note: "Pedido" }] } }; }),
+      ...receipts.map((row) => ({ date: row.deliveredAt, row: { ...deliveryGroup(row), pending: true,
+        cells: [person(row.employee), withSize(row.equipment.name, row.size), caText(row.equipment.certificate),
+          quantityText(row.quantity, row.equipment.measureUnit), formatDay(row.deliveredAt), sinceText(daysTo(today, row.deliveredAt)),
+          { text: "Aguardando confirmação", note: "Entregue, falta o colaborador confirmar" }] } })),
+    ].sort((a, b) => a.date.getTime() - b.date.getTime()).map(({ row }) => row);
+    return { columns: ["Colaborador", "Item", "CA", "Qtd.", "Desde", "Em aberto", "Situação"], rows, totals: [
+      plural(opened.length, "pedido em aberto", "pedidos em aberto"), plural(receipts.length, "confirmação pendente", "confirmações pendentes")] };
   }
   if (kind === "vencimentos") {
-    const today = todayInBrazil();
     const rows = (await listDeadlines(scope, { unit, contract: contract?.id, cutoff: end })).filter((row) => inPeriod(row.due)).map((row) => {
       const status = deadlineStatus(row, today, scope.company.alertDays);
       return { group: row.kind === "lote" ? row.reference || "Sem contrato" : "CA do item (todos os contratos)", unit: row.unit,
-        cells: [row.equipment, row.kind === "lote" ? `${caText(row.certificate)} · lote do estoque` : caText(row.certificate), formatDay(row.due),
-          `${alertLabels[row.kind]} · ${status.label}`] as [string, string, string, string], pending: status.tone === "danger" };
+        pending: status.tone === "danger", cells: [row.equipment, caText(row.certificate),
+          row.kind === "lote" ? "Validade do produto (lote em estoque)" : "Validade do CA", formatDay(row.due), status.label] };
     });
-    return { columns: ["Item", "Referência", "Vence em", "Tipo"], rows, totals: [plural(rows.length, "vencimento", "vencimentos")] };
+    return { columns: ["Item", "CA", "O que vence", "Vence em", "Situação"], rows, totals: [
+      plural(rows.length, "vencimento", "vencimentos"), plural(rows.filter((row) => row.pending).length, "vencido ou vence hoje", "vencidos ou vencem hoje")] };
   }
   const rows = (await purchaseList(scope, filters)).map((row) => {
     const [unitName, ...rest] = row.unit.split(" · ");
-    return { group: rest.join(" · ") || "Sem contrato", unit: unitName,
-      cells: [row.equipment, [`${row.available} em estoque`, row.minimum == null ? "" : `mínimo ${row.minimum}`,
-        row.requested ? `${row.requested} ${row.requested === 1 ? "pedido" : "pedidos"}` : ""].filter(Boolean).join(" · "),
-        row.buy ? String(row.buy) : "Avaliar", row.reason] as [string, string, string, string], pending: row.reason === "Pedidos sem saldo" };
+    return { group: rest.join(" · ") || "Sem contrato", unit: unitName, pending: row.reason === "Pedidos sem saldo",
+      cells: [row.equipment, caText(row.certificate), String(row.available), row.minimum == null ? "—" : String(row.minimum), String(row.requested),
+        row.buy ? String(row.buy) : "Avaliar", row.reason] };
   });
-  return { columns: ["Item", "Situação", "Falta", "Motivo"], rows, totals: [plural(rows.length, "item em falta", "itens em falta")] };
+  return { columns: ["Item", "CA", "Em estoque", "Mínimo", "Pedidos", "Falta", "Motivo"], rows, totals: [
+    plural(rows.length, "item em falta", "itens em falta"), plural(rows.reduce((sum, row) => sum + (Number(row.cells[5]) || 0), 0), "unidade a repor", "unidades a repor")] };
 }
 
 /** Período por atalho: este mês, mês passado, últimos 90 dias, todo o período ou datas escolhidas. */
