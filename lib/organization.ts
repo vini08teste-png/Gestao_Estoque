@@ -8,6 +8,11 @@ export const roles: Record<Role, string> = {
   EMPLOYEE: "Colaborador",
 };
 
+/** Perfis oferecidos ao criar ou trocar um acesso. O operador de estoque é redundante com o R.O.: some da lista,
+ * mas quem já tem esse perfil continua funcionando até o administrador escolher outro. */
+export const assignableRoles = (current?: Role) =>
+  (Object.keys(roles) as Role[]).filter((role) => role !== "WAREHOUSE" || current === "WAREHOUSE");
+
 export const companyBrands = {
   tsa: { label: "TSA", color: "#a51e22" },
   lynx: { label: "TSA Lynx", color: "#303d82" },

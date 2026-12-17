@@ -15,7 +15,7 @@ import { contractStockWhere, employeesWhere, unitsWhere } from "@/lib/directory"
 import { handlesStock, ownEmployeeId, pendingReceiptWhere, personalDeliveryWhere } from "@/lib/equipment-access";
 import { brazilDay, caText, formatDay, inputDay, inUseQuantity, itemsInUse, missingText, plusDays, todayInBrazil } from "@/lib/equipment";
 import { contractNumberLabel, isCompany, personalEquipmentTitle, roles } from "@/lib/organization";
-import { defaultStockMinimum, minimumSourceLabels, requestStockAvailability, stockAlerts, stockBalances, stockDemand } from "@/lib/stock-availability";
+import { minimumSourceLabels, requestStockAvailability, stockAlerts, stockBalances, stockDemand } from "@/lib/stock-availability";
 import { personalEquipmentSummary } from "@/lib/personal-equipment-summary";
 import {
   alertKind, alertLabels, canViewReports, deadlineStatus, listDeadlines, openRequestStatuses,
@@ -390,7 +390,7 @@ export async function Alerts({ scope, query }: { scope: AccessScope; query: Quer
             })}</tbody>
           </table>
         </div> : <p className="empty">{category === "todos" ? "Nenhum alerta identificado nas unidades consultadas." : "Nenhum alerta identificado nesta categoria."}</p>}
-        <footer>Estoque mínimo por contrato: específico do contrato, senão o geral do item na unidade, senão o padrão de {defaultStockMinimum} unidades. A ausência de alertas de validade, por si só, não comprova regularidade.</footer>
+        <footer>Estoque mínimo por contrato: específico do contrato, senão o geral do item na unidade, senão o padrão de {scope.company.defaultStockMinimum} unidades. A ausência de alertas de validade, por si só, não comprova regularidade.</footer>
       </section>
       {selected && <section className="panel holders" id="quem-tem" aria-labelledby="quem-tem-titulo">
         <header className="panel-heading">

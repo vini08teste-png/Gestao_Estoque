@@ -4,7 +4,8 @@ import { redirect } from "next/navigation";
 import { clearLoginFailures, createSession, endSession, loadViewer, loginBlocked, recordLoginFailure, updatePasswordAndSession } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { emailAddress, validEmail, type FormResult } from "@/lib/forms";
-import { hashPassword, passwordLength, passwordLengthText, validPassword, verifyPassword } from "@/lib/password";
+import { hashPassword, passwordLength, validPassword, verifyPassword } from "@/lib/password";
+import { passwordRule } from "@/lib/settings";
 
 export async function login(_: FormResult, data: FormData): Promise<FormResult> {
   const email = emailAddress(data);
@@ -36,8 +37,9 @@ export async function changePassword(_: FormResult, data: FormData): Promise<For
   if (!viewer) redirect("/login");
   const current = data.get("currentPassword");
   const password = data.get("password");
-  if (typeof password !== "string" || !validPassword(password) || password !== data.get("confirmation")) {
-    return { error: `Use uma senha com ${passwordLengthText} caracteres e repita o mesmo valor no campo de confirmação.` };
+  const rule = await passwordRule();
+  if (typeof password !== "string" || !validPassword(password, rule.min) || password !== data.get("confirmation")) {
+    return { error: `Use uma senha com ${rule.text} caracteres e repita o mesmo valor no campo de confirmação.` };
   }
   if (typeof current !== "string" || !current || current.length > passwordLength.max) return { error: "Informe a senha atual." };
   if (current === password) return { error: "Escolha uma senha diferente da atual." };

@@ -77,7 +77,7 @@ export async function StockOperation({ scope, operation, warehouseId, lotId, vie
           <table><thead><tr><th scope="col">Tamanho</th><th scope="col">Disponível</th><th scope="col">Mínimo</th><th scope="col">Situação</th><th scope="col">Ação</th></tr></thead>
             <tbody>{gridSizes(item.sizeGrid).map((value) => {
               const balance = positions.filter(({ lot }) => lot.size === value).reduce((sum, { quantity }) => sum + quantity, 0);
-              const effective = effectiveMinimum(contractSettings.find((row) => row.size === value)?.quantity, unitSettings.find((row) => row.size === value)?.quantity, value);
+              const effective = effectiveMinimum(contractSettings.find((row) => row.size === value)?.quantity, unitSettings.find((row) => row.size === value)?.quantity, value, scope.company.defaultStockMinimum);
               const situation = stockSituation(balance, effective.minimum);
               return <tr key={value}><th scope="row">{value}</th><td className="table-value">{balance}</td>
                 <td>{effective.minimum} · {effective.source === "padrao" ? "alerta ao zerar" : minimumSourceLabels[effective.source]}</td>
@@ -94,14 +94,14 @@ export async function StockOperation({ scope, operation, warehouseId, lotId, vie
       db.contractStockMinimum.findUnique({ where: { companyId_warehouseId_equipmentId_size: { companyId, warehouseId: contract.id, equipmentId: item.id, size } } }),
     ]);
     const balance = available._sum.quantity ?? 0;
-    const effective = effectiveMinimum(contractSetting?.quantity, unitSetting?.quantity, size);
+    const effective = effectiveMinimum(contractSetting?.quantity, unitSetting?.quantity, size, scope.company.defaultStockMinimum);
     const situation = stockSituation(balance, effective.minimum);
     return <ContractClosureDialog back={size ? `${root}?acao=minimo&contrato=${encodeURIComponent(contract.id)}&item=${encodeURIComponent(item.id)}` : root}
       backLabel={size ? "Voltar aos tamanhos" : undefined} title="Estoque mínimo do contrato"
       contract={`${withSize(item.name, size)} · CA ${caText(item.certificate)} · ${stockContractLabel(contract)} · ${contract.unit.name}`}>
       <dl className="return-summary">
         <div><dt>Estoque disponível</dt><dd>{balance} un.</dd></div>
-        <div><dt>Mínimo geral do item</dt><dd>{unitSetting ? `${unitSetting.quantity} un. na unidade` : size ? "Não definido · alerta ao zerar" : minimumSourceLabels.padrao}</dd></div>
+        <div><dt>Mínimo geral do item</dt><dd>{unitSetting ? `${unitSetting.quantity} un. na unidade` : size ? "Não definido · alerta ao zerar" : `${minimumSourceLabels.padrao} (${scope.company.defaultStockMinimum} un.)`}</dd></div>
         <div><dt>Mínimo específico do contrato</dt><dd>{contractSetting ? `${contractSetting.quantity} un.` : "Não definido"}</dd></div>
         <div><dt>Limite utilizado</dt><dd><strong>{effective.minimum} un.</strong> · {minimumSourceLabels[effective.source]}</dd></div>
         <div><dt>Situação</dt><dd><span className={`badge${situation === "zerado" ? " deadline-danger" : situation === "baixo" ? " deadline-warning" : " active"}`}>

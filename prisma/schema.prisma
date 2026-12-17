@@ -21,6 +21,8 @@ model Company {
   name      String
   alertDays Int[]       @default([7, 15, 30])
   requestApprovalEnabled Boolean @default(false)
+  /// Mínimo de estoque usado quando o item não tem mínimo no contrato nem na unidade.
+  defaultStockMinimum Int @default(5)
   units     Unit[]
   employees Employee[]
   scopes    UserScope[]
@@ -668,3 +670,15 @@ model ContractStockMinimum {
 
   @@id([companyId, warehouseId, equipmentId, size])
 }
+
+/// Regras do sistema ajustadas pelo administrador. Uma linha só (id "sistema"); valem para todas as empresas.
+model SystemSettings {
+  id                 String   @id @default("sistema")
+  loginLimit         Int      @default(10)
+  loginWindowMinutes Int      @default(15)
+  sessionHours       Int      @default(12)
+  employeeSessionDays Int     @default(7)
+  passwordMin        Int      @default(6)
+  updatedAt          DateTime @default(now()) @updatedAt
+}
+

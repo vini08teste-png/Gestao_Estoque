@@ -7,12 +7,13 @@ import { requestWhere } from "@/lib/equipment-access";
 import { missingText, todayInBrazil } from "@/lib/equipment";
 import { withSize } from "@/lib/sizes";
 
+/** Padrão de fábrica; cada empresa pode trocar em Empresa → Regras (Company.defaultStockMinimum). */
 export const defaultStockMinimum = 5;
 /** Chaves de saldo. size "" = total do item (todos os tamanhos); size "GG" = só aquele tamanho. */
 export const stockKey = (unitId: string, equipmentId: string, size = "") => JSON.stringify([unitId, equipmentId, size]);
 export const contractBalanceKey = (contractId: string, equipmentId: string, size = "") => JSON.stringify(["contract", contractId, equipmentId, size]);
 /** Sem mínimo configurado: item sem tamanho usa o padrão; cada tamanho alerta só quando zera. */
-export const defaultMinimumFor = (size: string) => size ? 0 : defaultStockMinimum;
+export const defaultMinimumFor = (size: string, fallback: number = defaultStockMinimum) => size ? 0 : fallback;
 
 export function availableLotWhere(today: Date): Prisma.EquipmentLotWhereInput {
   return { blocked: false, equipment: { active: true }, OR: [{ expiresAt: null }, { expiresAt: { gte: today } }] };
@@ -78,14 +79,14 @@ export type MinimumSource = "contrato" | "unidade" | "padrao";
 export const minimumSourceLabels: Record<MinimumSource, string> = {
   contrato: "mínimo do contrato",
   unidade: "mínimo geral do item na unidade",
-  padrao: `padrão de ${defaultStockMinimum} un.`,
+  padrao: "padrão da empresa",
 };
 
 /** Mínimo efetivo: específico do contrato, depois o geral do item na unidade, depois o padrão do sistema. */
-export function effectiveMinimum(contract: number | undefined, unit: number | undefined, size = "") {
+export function effectiveMinimum(contract: number | undefined, unit: number | undefined, size = "", fallback: number = defaultStockMinimum) {
   if (contract !== undefined) return { minimum: contract, source: "contrato" as const };
   if (unit !== undefined) return { minimum: unit, source: "unidade" as const };
-  return { minimum: defaultMinimumFor(size), source: "padrao" as const };
+  return { minimum: defaultMinimumFor(size, fallback), source: "padrao" as const };
 }
 
 /** Situação do saldo disponível frente ao mínimo efetivo. */
@@ -149,7 +150,8 @@ export async function stockAlerts(scope: AccessScope, unitId = "", contractId = 
   const contractMinimum = new Map(contractSettings.map((row) => [contractBalanceKey(row.warehouseId, row.equipmentId, row.size), row.quantity]));
   return [...rows].map(([key, row]) => {
     const contract = byId.get(row.warehouseId);
-    const { minimum, source } = effectiveMinimum(contractMinimum.get(key), unitMinimum.get(stockKey(row.unitId, row.equipmentId, row.size)), row.size);
+    const { minimum, source } = effectiveMinimum(contractMinimum.get(key), unitMinimum.get(stockKey(row.unitId, row.equipmentId, row.size)), row.size,
+      scope.company.defaultStockMinimum);
     return [key, { ...row, minimum, source, unit: contract ? `${contract.unit.name} · ${contract.contractNumber ?? `${contract.name} · Contrato não informado`}` :
       `${unitNames.get(row.unitId)} · Nenhum contrato com o item`,
       largestWarehouse: row.quantity }] as const;

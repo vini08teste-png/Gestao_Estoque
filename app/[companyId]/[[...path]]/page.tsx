@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import type { ReactNode } from "react";
-import { grantSupervisorAccess, publishReceiptTerm, removeEmployee, removeUserAccess, resetUserPassword, retireReceiptTerm, saveCompany, saveEmployee, saveUnit, saveUser } from "@/app/organization-actions";
+import { grantSupervisorAccess, publishReceiptTerm, removeEmployee, removeUserAccess, resetUserPassword, retireReceiptTerm, saveCompany, saveEmployee, saveSystemSettings, saveUnit, saveUser } from "@/app/organization-actions";
 import { AccessScopeFields } from "@/components/access-scope-fields";
 import { ActionForm } from "@/components/action-form";
 import { Catalog, Deliveries, ExpectedItems, Inventory, Requests, Rules } from "@/components/equipment-pages";
@@ -18,8 +18,9 @@ import { MySizes, sizesSummary } from "@/components/employee-sizes";
 import { canAdminister, requireScope, type AccessScope } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { canAddEmployees, canGrantSupervisorAccess, contractIdentity, contractStockWhere, employeeContractsWhere, employeeContractLinksSelect, employeeHasDependencies, employeeRemovalSelect, employeesWhere, managedContracts, unitsWhere } from "@/lib/directory";
-import { companyBrands, employeeCompanyName, isCompany, roles } from "@/lib/organization";
+import { assignableRoles, companyBrands, employeeCompanyName, isCompany, roles } from "@/lib/organization";
 import { passwordLength } from "@/lib/password";
+import { passwordRule, settingKeys, settingRules, stockMinimumRule, systemSettings, type SettingKey } from "@/lib/settings";
 import type { Role } from "@/generated/prisma/enums";
 
 type Query = { [key: string]: string | string[] | undefined };
@@ -163,7 +164,7 @@ async function Employees({ scope, edit, supervisorAccess, query, status, filters
               {!person.scope && <div className="form-grid">
                 <label className="field">E-mail de acesso<input name="email" type="email" maxLength={254} autoComplete="off" required /></label>
                 <label className="field">Senha temporária<input name="password" type="password" autoComplete="new-password"
-                  minLength={passwordLength.min} maxLength={passwordLength.max} required />
+                  minLength={(await passwordRule()).min} maxLength={passwordLength.max} required />
                   <small>A pessoa deverá criar uma nova senha no primeiro acesso.</small>
                 </label>
               </div>}
@@ -345,7 +346,7 @@ async function Users({ scope, edit, viewerId, profile, employeeId, remove, remov
                 {!current && <small>Use o e-mail da conta. Se ela já existir, informe o mesmo endereço para vincular o acesso.</small>}
               </label>
               {!current && (
-                <label className="field">Senha temporária<input name="password" type="password" autoComplete="new-password" minLength={passwordLength.min} maxLength={passwordLength.max} />
+                <label className="field">Senha temporária<input name="password" type="password" autoComplete="new-password" minLength={(await passwordRule()).min} maxLength={passwordLength.max} />
                   <small>Defina para contas novas. A pessoa trocará essa senha no primeiro login. Para uma conta existente, deixe em branco.</small>
                 </label>
               )}
@@ -363,7 +364,7 @@ async function Users({ scope, edit, viewerId, profile, employeeId, remove, remov
           <ActionForm action={resetUserPassword.bind(null, companyId, current.userId)} label="Redefinir senha" reset>
             <p>Isso encerra as sessões da conta. Informe a senha temporária à pessoa por um canal privado.</p>
             <label className="field">Nova senha temporária
-              <input name="temporaryPassword" type="password" autoComplete="new-password" minLength={passwordLength.min} maxLength={passwordLength.max} required />
+              <input name="temporaryPassword" type="password" autoComplete="new-password" minLength={(await passwordRule()).min} maxLength={passwordLength.max} required />
             </label>
           </ActionForm>
         </details>}
@@ -389,16 +390,15 @@ async function Users({ scope, edit, viewerId, profile, employeeId, remove, remov
         <summary>Como atribuir perfis e permissões</summary>
         <div className="access-guide-content">
           <p>Em <strong>Colaboradores</strong>, use <strong>Configurar acesso</strong> na linha da pessoa. Informe o e-mail de login e escolha o perfil.</p>
-          <dl>{(["WAREHOUSE", "SUPERVISOR", "MANAGER"] as const).map((role) => <div key={role}>
-            <dt>{roles[role]}</dt><dd>{role === "WAREHOUSE" ? "Marque as unidades na edição do acesso."
-              : role === "SUPERVISOR" ? "O acesso cobre os contratos sob responsabilidade da pessoa."
+          <dl>{(["SUPERVISOR", "MANAGER"] as const).map((role) => <div key={role}>
+            <dt>{roles[role]}</dt><dd>{role === "SUPERVISOR" ? "O acesso cobre os contratos sob responsabilidade da pessoa."
               : "Marque unidades inteiras ou contratos específicos, mesmo em unidades diferentes."}</dd>
           </div>)}</dl>
         </div>
       </details>
       <form className="filters" action={base}>
         <label className="field">Perfil<select name="perfil" defaultValue={profile ?? ""}>
-          <option value="">Todos os perfis</option>{Object.entries(roles).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+          <option value="">Todos os perfis</option>{assignableRoles(profile ?? undefined).map((id) => <option key={id} value={id}>{roles[id]}</option>)}
         </select></label><button className="button" type="submit">Filtrar</button>
       </form>
       <Table label="Acessos e perfis" mobile columns={["Nome", "E-mail de login", "Perfil", "Unidades ou contratos", "Situação", "Ações"]}
@@ -415,19 +415,49 @@ async function Users({ scope, edit, viewerId, profile, employeeId, remove, remov
   );
 }
 
+const settingHints: Record<SettingKey, string> = {
+  loginLimit: "Ao chegar nesse número de senhas erradas, o login fica bloqueado.",
+  loginWindowMinutes: "As tentativas erradas contam dentro deste tempo e o bloqueio dura até ele acabar. Uma senha temporária libera na hora.",
+  sessionHours: "Depois desse tempo, a pessoa entra de novo. Vale a partir do próximo login.",
+  employeeSessionDays: "Para quem só usa Meus EPIs. Vale a partir do próximo login.",
+  passwordMin: "Vale para senhas novas. As senhas atuais continuam funcionando.",
+};
+
 async function Company({ scope, feedback }: { scope: AccessScope; feedback: string }) {
   if (!canAdminister(scope) || !isCompany(scope.companyId)) notFound();
   const terms = await db.receiptTerm.findMany({ where: { companyId: scope.companyId }, orderBy: { version: "desc" }, take: 10,
     select: { version: true, content: true, publishedAt: true, retiredAt: true, _count: { select: { acceptances: true } } } });
   const latest = terms[0];
   const active = latest && !latest.retiredAt ? latest : null;
+  const settings = await systemSettings();
   const date = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short", timeZone: "America/Sao_Paulo" });
   return (
     <>
       <Heading title="Empresa" description={companyBrands[scope.companyId].label} />
       <section className="panel editor" aria-label="Dados da empresa">
         <ActionForm action={saveCompany.bind(null, scope.companyId)}>
-          <TextField name="name" label="Nome de exibição" value={scope.company.name} />
+          <div className="form-grid">
+            <TextField name="name" label="Nome de exibição" value={scope.company.name} />
+            <label className="field">{stockMinimumRule.label}
+              <input name="defaultStockMinimum" type="number" inputMode="numeric" min={stockMinimumRule.min} max={stockMinimumRule.max}
+                defaultValue={scope.company.defaultStockMinimum} required />
+              <small>Vale para itens sem mínimo definido no contrato nem na unidade. Tamanhos sem mínimo alertam só ao zerar.</small>
+            </label>
+          </div>
+        </ActionForm>
+      </section>
+      <section className="panel editor settings-panel" aria-labelledby="access-rules-title">
+        <h2 id="access-rules-title">Regras de acesso</h2>
+        <p><small>Valem para {Object.values(companyBrands).map(({ label }) => label).join(" e ")}, porque a mesma conta pode acessar as duas empresas.
+          Só o administrador altera, e cada mudança fica registrada na Auditoria.</small></p>
+        <ActionForm action={saveSystemSettings.bind(null, scope.companyId)}>
+          <div className="form-grid">
+            {settingKeys.map((key) => <label className="field" key={key}>{settingRules[key].label}
+              <span className="input-with-unit"><input name={key} type="number" inputMode="numeric" min={settingRules[key].min} max={settingRules[key].max}
+                defaultValue={settings[key]} required /><span>{settingRules[key].unit}</span></span>
+              <small>{settingHints[key]} De {settingRules[key].min} a {settingRules[key].max}. Padrão: {settingRules[key].fallback}.</small>
+            </label>)}
+          </div>
         </ActionForm>
       </section>
       <section className="panel editor receipt-term-admin" aria-labelledby="receipt-term-title">

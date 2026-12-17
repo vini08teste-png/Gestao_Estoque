@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import type { Role } from "@/generated/prisma/enums";
-import { employeeCompanyName, roles } from "@/lib/organization";
+import { assignableRoles, employeeCompanyName, roles } from "@/lib/organization";
 
 export function AccessScopeFields({ employees, companyName, units, contracts, defaults }: {
   employees: { id: string; name: string; contractorCompany: string | null; unit: { name: string } }[];
@@ -25,7 +25,7 @@ export function AccessScopeFields({ employees, companyName, units, contracts, de
     <div className="form-grid">
       <label className="field">Perfil de trabalho
         <select name="role" value={role} onChange={(event) => setRole(event.target.value as Role)}>
-          {Object.entries(roles).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+          {assignableRoles(defaults.role).map((id) => <option key={id} value={id}>{roles[id]}{id === "WAREHOUSE" ? " (perfil antigo, troque por Gestor ou R.O.)" : ""}</option>)}
         </select>
       </label>
       <label className="field">Colaborador vinculado{needsEmployee ? "" : " (opcional)"}

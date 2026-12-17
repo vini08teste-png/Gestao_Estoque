@@ -39,7 +39,7 @@ import { activeReceiptTerm, historicalReceiptLabel, receiptConsent, receiptHash,
 import { openRequestStatuses, reportFilters, type Query } from "@/lib/reporting";
 import { deliveryOriginLot, itemReturnsToStock, personalUseReturn } from "@/lib/delivery-returns";
 import { isTreatmentGroup, treatmentGroups, treatmentToken, treatmentWhere, type TreatmentGroup } from "@/lib/request-treatment";
-import { availableLotWhere, contractBalanceKey, defaultStockMinimum, requestStockAvailability, stockAlerts, stockBalances, stockDemand } from "@/lib/stock-availability";
+import { availableLotWhere, contractBalanceKey, requestStockAvailability, stockAlerts, stockBalances, stockDemand } from "@/lib/stock-availability";
 import { personalEquipmentSummary } from "@/lib/personal-equipment-summary";
 import type { Prisma } from "@/generated/prisma/client";
 import type { RequestStatus } from "@/generated/prisma/enums";
@@ -304,7 +304,6 @@ export async function Inventory({ scope, operation, warehouseId = "", lotId = ""
       action={operation ? <Link className="button" href={root}>Voltar ao estoque</Link> : <div className="operation-actions">
         {contractsOnly ? <><Link className="button" href={root}>Consultar estoque</Link>
           {!contractScoped(scope) && <Link className="button primary" href={`${root}?acao=contrato`}>Novo contrato</Link>}</> : <>
-          {admin && <Link className="button" href={`/${companyId}/usuarios?perfil=WAREHOUSE`}>Gerenciar responsáveis</Link>}
           {canSetUnitMinimum(scope) && <Link className="button" href={`${root}?acao=minimos`}>Estoque mínimo</Link>}
           {canTransferStock(scope) && <Link className="button" href={`${root}?acao=transferencias`}>Transferências</Link>}
           <Link className="button" href={`/${companyId}/relatorios?tipo=compras`}>O que comprar</Link>
@@ -427,7 +426,7 @@ async function StockMinimums({ scope }: { scope: AccessScope }) {
       orderBy: [{ unit: { name: "asc" } }, { equipment: { name: "asc" } }, { size: "asc" }] }),
   ]);
   return <>
-    <Heading title="Estoque mínimo" description={`O alerta de estoque baixo aparece quando o saldo fica abaixo do mínimo; saldo zero sempre gera alerta. Sem configuração, vale o padrão de ${defaultStockMinimum} unidades. Zero desativa só o alerta de estoque baixo.`}
+    <Heading title="Estoque mínimo" description={`O alerta de estoque baixo aparece quando o saldo fica abaixo do mínimo; saldo zero sempre gera alerta. Sem configuração, vale o padrão de ${scope.company.defaultStockMinimum} unidades. Zero desativa só o alerta de estoque baixo.`}
       action={<Link className="button" href={`/${companyId}/estoque`}>Voltar ao estoque</Link>} />
     <Editor title="Definir mínimo">
       <ActionForm action={saveStockMinimum.bind(null, companyId)}>
@@ -436,7 +435,7 @@ async function StockMinimums({ scope }: { scope: AccessScope }) {
           <Choose label="Item" name="equipment" values={items.map(({ id, name, sizeGrid }) => ({ id, name: sizeGrid ? `${name} · com tamanhos` : name }))} />
           <ItemSizeSelect grids={Object.fromEntries(items.flatMap(({ id, sizeGrid }) => sizeGrid ? [[id, sizeGrid]] : []))} hint="Item com tamanhos: o mínimo é de cada tamanho." />
           <label className="field">Quantidade mínima
-            <input name="quantity" type="number" min={0} max={1_000_000} defaultValue={defaultStockMinimum} required />
+            <input name="quantity" type="number" min={0} max={1_000_000} defaultValue={scope.company.defaultStockMinimum} required />
             <small>Use 0 para alertar apenas quando o saldo zerar.</small>
           </label>
         </div>

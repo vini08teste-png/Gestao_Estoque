@@ -6,9 +6,8 @@ import { cache } from "react";
 import type { Prisma } from "@/generated/prisma/client";
 import { db } from "./db";
 import { isCompany } from "./organization";
+import { systemSettings } from "./settings";
 
-const ttl = 12 * 60 * 60 * 1000;
-const employeeTtl = 7 * 24 * 60 * 60 * 1000;
 const secure = process.env.NODE_ENV === "production" && process.env.LOCAL_HTTP !== "true";
 const cookieName = secure ? "__Host-epi-session" : "epi-session";
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -75,7 +74,10 @@ async function newSession(tx: Prisma.TransactionClient, userId: string, mustChan
   });
   const employeeOnly = scopes.length > 0 && scopes.every(({ role, employee }) => role === "EMPLOYEE" && employee?.active);
   const token = randomBytes(32).toString("hex");
-  const expiresAt = new Date(Date.now() + (employeeOnly ? employeeTtl : ttl));
+  // Tempo de sessão definido pelo administrador (Empresa → Regras de acesso).
+  const settings = await systemSettings();
+  const ttl = employeeOnly ? settings.employeeSessionDays * 24 * 60 * 60 * 1000 : settings.sessionHours * 60 * 60 * 1000;
+  const expiresAt = new Date(Date.now() + ttl);
   return { token, data: { tokenHash: digest(token), userId, expiresAt, employeeOnly } };
 }
 
@@ -128,18 +130,23 @@ export async function endSession() {
   (await cookies()).set(cookieName, "", { httpOnly: true, secure, sameSite: "lax", path: "/", maxAge: 0 });
 }
 
-const loginLimit = 10;
-const loginWindow = 15 * 60 * 1000;
+/** Limite de tentativas erradas e janela de bloqueio, definidos pelo administrador (padrão: 10 em 15 minutos). */
+async function loginRule() {
+  const { loginLimit, loginWindowMinutes } = await systemSettings();
+  return { loginLimit, loginWindow: loginWindowMinutes * 60 * 1000 };
+}
 /** Chave do contador de tentativas (o e-mail ou a troca de senha de uma conta), guardada como hash. */
 export const loginAttemptKey = (value: string) => digest(value);
 
-/** Bloqueia após 10 tentativas ERRADAS em 15 minutos. Tentativas certas não contam. */
+/** Bloqueia após o limite de tentativas ERRADAS dentro da janela. Tentativas certas não contam. */
 export async function loginBlocked(value: string) {
+  const { loginLimit, loginWindow } = await loginRule();
   const row = await db.loginAttempt.findUnique({ where: { key: loginAttemptKey(value) }, select: { startedAt: true, attempts: true } });
   return Boolean(row && row.startedAt > new Date(Date.now() - loginWindow) && row.attempts >= loginLimit);
 }
 
 export async function recordLoginFailure(value: string) {
+  const { loginLimit, loginWindow } = await loginRule();
   const now = new Date();
   const cutoff = new Date(now.getTime() - loginWindow);
   const key = loginAttemptKey(value);

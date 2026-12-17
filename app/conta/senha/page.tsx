@@ -3,11 +3,13 @@ import { redirect } from "next/navigation";
 import { changePassword, logout } from "@/app/auth-actions";
 import { ActionForm } from "@/components/action-form";
 import { loadViewer } from "@/lib/auth";
-import { passwordLength, passwordLengthText } from "@/lib/password";
+import { passwordLength } from "@/lib/password";
+import { passwordRule } from "@/lib/settings";
 
 export default async function PasswordPage() {
   const viewer = await loadViewer();
   if (!viewer) redirect("/login");
+  const rule = await passwordRule();
   return <main className="content password-page">
     <header className="page-heading"><div>
       <h1>{viewer.mustChangePassword ? "Crie sua nova senha" : "Trocar senha"}</h1>
@@ -22,11 +24,11 @@ export default async function PasswordPage() {
           <input name="currentPassword" type="password" autoComplete="current-password" maxLength={passwordLength.max} required />
         </label>
         <label className="field">Nova senha
-          <input name="password" type="password" autoComplete="new-password" minLength={passwordLength.min} maxLength={passwordLength.max} required />
-          <small>Use de {passwordLengthText} caracteres.</small>
+          <input name="password" type="password" autoComplete="new-password" minLength={rule.min} maxLength={passwordLength.max} required />
+          <small>Use de {rule.text} caracteres.</small>
         </label>
         <label className="field">Repita a nova senha
-          <input name="confirmation" type="password" autoComplete="new-password" minLength={passwordLength.min} maxLength={passwordLength.max} required />
+          <input name="confirmation" type="password" autoComplete="new-password" minLength={rule.min} maxLength={passwordLength.max} required />
         </label>
       </ActionForm>
     </section>

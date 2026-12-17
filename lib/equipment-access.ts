@@ -12,7 +12,7 @@ export const canSetStockMinimum = (scope: AccessScope) => canAdminister(scope) |
 export const canCloseReceipt = canSetStockMinimum;
 /** Editar um item do cadastro (nome, CA, foto...): administrador e gestor. Os demais só cadastram itens novos. */
 export const canEditEquipment = canSetStockMinimum;
-/** Mínimo por contrato: definido pelo gestor nas suas unidades (e pelo administrador). R.O. e operador consultam. */
+/** Mínimo por contrato: definido pelo gestor nas suas unidades (e pelo administrador). O R.O. consulta. */
 export const canSetContractMinimum = canSetStockMinimum;
 /** Mínimo da unidade vale para todos os contratos dela: o gestor por contratos define só o mínimo dos seus contratos. */
 export const canSetUnitMinimum = (scope: AccessScope) => canSetStockMinimum(scope) && !managesByContract(scope);

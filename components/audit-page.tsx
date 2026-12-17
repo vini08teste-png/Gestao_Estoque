@@ -56,6 +56,7 @@ const actions: Record<string, readonly [string, Group]> = {
   REQUEST_APPROVAL_CHANGED: ["Aprovação de pedidos ligada/desligada", "pedidos"],
   EMPLOYEE_SIZES_CHANGED: ["Medidas do colaborador atualizadas", "cadastros"],
   RECEIPT_TERM_RETIRED: ["Termo de recebimento retirado", "cadastros"],
+  SETTINGS_CHANGED: ["Configuração alterada", "cadastros"],
 };
 
 const pageSize = 200;
@@ -91,6 +92,7 @@ function noteDetails(note: string | null, names: Map<string, string>) {
   if (typeof value.quantity === "number") parts.push(`Qtd. ${value.quantity}`);
   if (typeof value.version === "number") parts.push(`Versão ${value.version}`);
   if (typeof value.reason === "string" && value.reason) parts.push(`Motivo: ${value.reason.slice(0, 200)}`);
+  if (Array.isArray(value.changes)) parts.push(...value.changes.filter((change): change is string => typeof change === "string").map((change) => change.slice(0, 200)));
   return parts.join(" · ");
 }
 

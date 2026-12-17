@@ -9,7 +9,8 @@ import { canAddEmployees, canGrantSupervisorAccess, contractScoped, contractStoc
 import { emailAddress, text, validEmail, type FormResult, personName } from "@/lib/forms";
 import { finishSave } from "@/lib/form-navigation";
 import { roles } from "@/lib/organization";
-import { hashPassword, passwordLengthText, validPassword, verifyPassword } from "@/lib/password";
+import { hashPassword, validPassword, verifyPassword } from "@/lib/password";
+import { defaultSettings, passwordRule, settingKeys, settingRules, stockMinimumRule, type SystemSettings } from "@/lib/settings";
 import type { Role } from "@/generated/prisma/enums";
 
 class FormError extends Error {}
@@ -51,12 +52,41 @@ async function save(companyId: string, operation: (tx: Prisma.TransactionClient,
   return { success: "Alterações salvas." };
 }
 
+function settingValue(data: FormData, name: string, rule: { label: string; min: number; max: number; unit: string }) {
+  const raw = text(data, name);
+  const value = Number(raw);
+  if (!/^\d+$/.test(raw) || value < rule.min || value > rule.max) {
+    throw new FormError(`${rule.label}: use de ${rule.min.toLocaleString("pt-BR")} a ${rule.max.toLocaleString("pt-BR")} ${rule.unit}.`);
+  }
+  return value;
+}
+
 export async function saveCompany(companyId: string, _: FormResult, data: FormData) {
-  const result = await save(companyId, async (tx) => {
+  const result = await save(companyId, async (tx, actor) => {
     const name = required(data, "name", "o nome");
-    await tx.company.update({ where: { id: companyId }, data: { name } });
+    const defaultStockMinimum = settingValue(data, "defaultStockMinimum", stockMinimumRule);
+    const before = await tx.company.findUniqueOrThrow({ where: { id: companyId }, select: { name: true, defaultStockMinimum: true } });
+    await tx.company.update({ where: { id: companyId }, data: { name, defaultStockMinimum } });
+    if (before.defaultStockMinimum !== defaultStockMinimum) await organizationEvent(tx, companyId, actor, companyId, "SETTINGS_CHANGED",
+      { changes: [`${stockMinimumRule.label}: ${before.defaultStockMinimum} → ${defaultStockMinimum} ${stockMinimumRule.unit}`] });
   });
   return result; // Fica na tela da Empresa e mostra "Alterações salvas."
+}
+
+/** Regras de acesso (login, sessão e senha): só o administrador; valem para todas as empresas e ficam na auditoria de cada uma. */
+export async function saveSystemSettings(companyId: string, _: FormResult, data: FormData) {
+  return save(companyId, async (tx, actor) => {
+    const after = Object.fromEntries(settingKeys.map((key) => [key, settingValue(data, key, settingRules[key])])) as SystemSettings;
+    const row = await tx.systemSettings.findUnique({ where: { id: "sistema" } });
+    const before = row ? Object.fromEntries(settingKeys.map((key) => [key, row[key]])) as SystemSettings : defaultSettings;
+    const changes = settingKeys.filter((key) => before[key] !== after[key])
+      .map((key) => `${settingRules[key].label}: ${before[key]} → ${after[key]} ${settingRules[key].unit}`);
+    if (!changes.length) return;
+    await tx.systemSettings.upsert({ where: { id: "sistema" }, create: { id: "sistema", ...after }, update: after });
+    for (const { id } of await tx.company.findMany({ select: { id: true } })) {
+      await organizationEvent(tx, id, actor, "sistema", "SETTINGS_CHANGED", { changes, origin: companyId });
+    }
+  });
 }
 
 /**
@@ -264,8 +294,9 @@ export async function removeEmployee(companyId: string, id: string, mode: "delet
 }
 
 async function createUser(tx: Prisma.TransactionClient, email: string, password: FormDataEntryValue | null) {
-  if (typeof password !== "string" || !validPassword(password)) {
-    throw new FormError(`Um novo usuário precisa de uma senha inicial com ${passwordLengthText} caracteres.`);
+  const rule = await passwordRule();
+  if (typeof password !== "string" || !validPassword(password, rule.min)) {
+    throw new FormError(`Um novo usuário precisa de uma senha inicial com ${rule.text} caracteres.`);
   }
   return tx.user.create({
     data: { email, passwordHash: await hashPassword(password), mustChangePassword: true }, select: { id: true },
@@ -349,6 +380,9 @@ export async function saveUser(companyId: string, id: string | null, _: FormResu
     const name = required(data, "name", "o nome");
     const role = text(data, "role") as Role;
     if (!Object.hasOwn(roles, role)) throw new FormError("Selecione um perfil.");
+    if (role === "WAREHOUSE" && (!id || (await tx.userScope.findUnique({ where: { companyId_userId: { companyId, userId: id } }, select: { role: true } }))?.role !== "WAREHOUSE")) {
+      throw new FormError("O perfil Operador de estoque não é mais oferecido. Use Gestor ou R.O.");
+    }
     const active = data.get("active") === "on";
     const usesEmployee = role === "EMPLOYEE" || role === "SUPERVISOR";
     if (id === actor && (!active || role !== "ADMIN")) {
@@ -423,7 +457,8 @@ export async function resetUserPassword(companyId: string, userId: string, _: Fo
   return save(companyId, async (tx, actor) => {
     if (actor === userId) throw new FormError("Use Trocar senha no menu da sua conta.");
     const password = data.get("temporaryPassword");
-    if (typeof password !== "string" || !validPassword(password)) throw new FormError(`Informe uma senha temporária de ${passwordLengthText} caracteres.`);
+    const rule = await passwordRule();
+    if (typeof password !== "string" || !validPassword(password, rule.min)) throw new FormError(`Informe uma senha temporária de ${rule.text} caracteres.`);
     const target = await tx.user.findUnique({
       where: { id: userId }, select: { email: true, scopes: { select: { companyId: true } }, passwordHash: true },
     });

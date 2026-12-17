@@ -18,6 +18,7 @@ export async function verifyPassword(password: string, hash = dummyHash) {
   return timingSafeEqual(key, Buffer.from(expected, "hex"));
 }
 
-export function validPassword(password: string) {
-  return password.length >= passwordLength.min && password.length <= passwordLength.max && Boolean(password.trim());
+/** min: tamanho mínimo definido pelo administrador (Empresa → Regras de acesso); o padrão é 6. */
+export function validPassword(password: string, min: number = passwordLength.min) {
+  return password.length >= min && password.length <= passwordLength.max && Boolean(password.trim());
 }

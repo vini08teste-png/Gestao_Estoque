@@ -989,3 +989,11 @@ small.item-rule-note { color: var(--muted); }
 .contract-tree strong { font-size: .88rem; }
 .access-summary { color: var(--muted); font-size: .9rem; margin: 12px 0 0; }
 
+
+/* Regras de acesso (Empresa). */
+.settings-panel { display: grid; gap: var(--space-3); padding: var(--space-4); margin-top: var(--space-4); }
+.settings-panel h2, .settings-panel p { margin: 0; }
+.editor.settings-panel .form-stack { padding: 0; }
+.input-with-unit { display: flex; align-items: center; gap: 8px; }
+.input-with-unit input { max-width: 140px; }
+.input-with-unit span { color: var(--muted); font-size: .9rem; font-weight: 400; }
