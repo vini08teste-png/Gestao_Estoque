@@ -3,7 +3,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { ItemCategory } from "@/generated/prisma/enums";
 import { measureUnits } from "@/lib/measure-units";
-import { sizeGridKeys, sizeGrids } from "@/lib/sizes";
+import { sizeGridKeys, sizeGridName } from "@/lib/sizes";
 
 type Certificate = { name: string; manufacturer: string; reference: string; expires: string; status: string };
 const displayDay = (value: string) => value.split("-").reverse().join("/");
@@ -166,8 +166,8 @@ export function ItemCategoryFields({ companyId, initial, certificate, expires, n
       {Object.entries(measureUnits).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
     </select></label>
     <label className="field">Tamanhos<select name="sizeGrid" defaultValue={sizeGrid} aria-describedby={`${fieldId}-size-help`}>
-      <option value="">Sem tamanho</option>
-      {sizeGridKeys.map((grid) => <option key={grid} value={grid}>{sizeGrids[grid].label}: {sizeGrids[grid].sizes[0]} a {sizeGrids[grid].sizes.at(-1)}</option>)}
+      <option value="">Não tem tamanho</option>
+      {sizeGridKeys.map((grid) => <option key={grid} value={grid}>{sizeGridName(grid)}</option>)}
     </select><small id={`${fieldId}-size-help`}>Com tamanho, o estoque, os pedidos e as entregas ficam separados por tamanho.</small></label>
   </>;
 }

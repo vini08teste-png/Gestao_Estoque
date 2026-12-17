@@ -33,7 +33,7 @@ import { canCloseContract, canTransferStock } from "@/lib/contract-operations";
 import { contractStockWhere, employeeContractsWhere, employeesWhere, managedContracts, unitsWhere } from "@/lib/directory";
 import { canCloseReceipt, canEditEquipment, canSetStockMinimum, deliveriesAwaitingReceipt, deliveryCorrectionFields, handlesStock, hasPersonalEquipment, operationalDeliveryWhere, ownEmployeeId, personalDeliveryWhere, requestWhere } from "@/lib/equipment-access";
 import { administrativelyClosedReceipt, brazilDay, caExpired, caText, formatDay, inputDay, inUseQuantity, itemsInUse, missingText, deliveryMaxPastDays, plusDays, receiptClosureReasons, remainingItemQuantity, requestLabels, refusalReasons, requestMaxQuantity, retirementLabels, todayInBrazil, itemPhotoUrl, usageRetirementReasons } from "@/lib/equipment";
-import { employeeSizeFor, employeeSizeSelect, gridSizes, sizeGridKeys, sizeGrids, sizeRank, withSize } from "@/lib/sizes";
+import { employeeSizeFor, employeeSizeSelect, gridSizes, isSizeGrid, sizeGridKeys, sizeGridName, sizeGrids, sizeRank, withSize } from "@/lib/sizes";
 import { contractNumberLabel, deliveryHistoryTitle, inventoryTitle, isCompany, itemCatalogTitle, operationRequestTab, personalEquipmentTitle, personalRequestsTitle, stockContractLabel } from "@/lib/organization";
 import { activeReceiptTerm, historicalReceiptLabel, receiptConsent, receiptHash, receiptPreview, receiptSignaturePath, receiptTitle } from "@/lib/receipt-signature";
 import { openRequestStatuses, reportFilters, type Query } from "@/lib/reporting";
@@ -167,7 +167,7 @@ export async function Catalog({ scope, edit, saved = false }: { scope: AccessSco
       </ActionForm>
     </Editor> : <Records cardsOnMobile columns={["Foto", "Item", "Tipo", "Fabricante e modelo", "CA", "Validade do CA", "Situação", ...(canEdit ? ["Ação"] : [])]}
       rows={items.map((row) => [row.id, photoUrl(row) ? <img className="item-thumb" src={photoUrl(row)} alt={`Foto de ${row.name}`} loading="lazy" /> : "—",
-        <><span className="long-text">{row.name}</span>{row.sizeGrid && <small className="stock-item-meta">Tamanhos: {sizeGrids[row.sizeGrid as keyof typeof sizeGrids]?.short} ({gridSizes(row.sizeGrid)[0]} a {gridSizes(row.sizeGrid).at(-1)})</small>}</>,
+        <><span className="long-text">{row.name}</span>{row.sizeGrid && <small className="stock-item-meta">Tamanhos: {isSizeGrid(row.sizeGrid) && sizeGridName(row.sizeGrid)}</small>}</>,
         row.category === "UNIFORM" ? "Uniforme" : "EPI", <span className="long-text">{row.makerModel}</span>, row.certificate ?? "—",
         row.caExpiresAt ? formatDay(row.caExpiresAt) : "—", row.active ? "Ativo" : "Inativo",
         ...(canEdit ? [<Link className="text-action" href={`${root}?edit=${row.id}`}>Editar</Link>] : [])])} />}
