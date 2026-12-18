@@ -79,6 +79,10 @@ export function acceptanceCode(companyId: string) {
   return `${companyId === "lynx" ? "LYX" : "TSA"}-${chars.slice(0, 4)}-${chars.slice(4)}`;
 }
 
+/** Entrega assinada eletronicamente (código antigo ou aceite do termo): fica preservada, sem editar nem apagar. */
+export const signedReceipt = (receipt: { verificationCode?: string | null; acceptanceId?: string | null } | null | undefined) =>
+  Boolean(receipt?.verificationCode || receipt?.acceptanceId);
+
 export const receiptHash = (content: string) => createHash("sha256").update(content).digest("hex");
 export const receiptSignaturePath = (companyId: string, deliveryId: string) =>
   `/aceites/${companyId}/${encodeURIComponent(deliveryId)}`;

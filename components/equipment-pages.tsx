@@ -31,11 +31,12 @@ import { canAdminister, type AccessScope } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { canCloseContract, canTransferStock } from "@/lib/contract-operations";
 import { contractScoped, contractStockWhere, employeeContractsWhere, employeesWhere, managedContracts, unitsWhere } from "@/lib/directory";
-import { canCloseReceipt, canEditEquipment, canSetUnitMinimum, deliveriesAwaitingReceipt, deliveryCorrectionFields, handlesStock, hasPersonalEquipment, operationalDeliveryWhere, ownEmployeeId, personalDeliveryWhere, requestWhere } from "@/lib/equipment-access";
-import { administrativelyClosedReceipt, brazilDay, caExpired, caText, formatDay, inputDay, inUseQuantity, itemsInUse, missingText, deliveryMaxPastDays, plusDays, receiptClosureReasons, remainingItemQuantity, requestLabels, refusalReasons, requestMaxQuantity, retirementLabels, todayInBrazil, itemPhotoUrl, usageRetirementReasons } from "@/lib/equipment";
+import { canCloseReceipt, canDecideRequests, canEditEquipment, canSetUnitMinimum, deliveriesAwaitingReceipt, deliveryCorrectionFields, handlesStock, hasPersonalEquipment, operationalDeliveryWhere, ownEmployeeId, personalDeliveryWhere, requestWhere } from "@/lib/equipment-access";
+import { administrativelyClosedReceipt, brazilDay, caExpired, caText, formatDay, inputDay, inUseQuantity, itemsInUse, missingText, deliveryMaxPastDays, plusDays, receiptClosureReasons, refusedReceiptLabel, remainingItemQuantity, requestLabels, returnedLabel, refusalReasons, requestMaxQuantity, retirementLabels, todayInBrazil, itemPhotoUrl, usageRetirementReasons } from "@/lib/equipment";
+import { employeeIdsMatching, equipmentIdsMatching } from "@/lib/search";
 import { employeeSizeFor, employeeSizeSelect, gridSizes, isSizeGrid, sizeGridKeys, sizeGridName, sizeGrids, sizeRank, withSize } from "@/lib/sizes";
 import { contractNumberLabel, deliveryHistoryTitle, inventoryTitle, isCompany, itemCatalogTitle, operationRequestTab, personalEquipmentTitle, personalRequestsTitle, stockContractLabel } from "@/lib/organization";
-import { activeReceiptTerm, historicalReceiptLabel, receiptConsent, receiptHash, receiptPreview, receiptSignaturePath, receiptTitle } from "@/lib/receipt-signature";
+import { activeReceiptTerm, historicalReceiptLabel, receiptConsent, receiptHash, receiptPreview, receiptSignaturePath, receiptTitle, signedReceipt } from "@/lib/receipt-signature";
 import { openRequestStatuses, reportFilters, type Query } from "@/lib/reporting";
 import { deliveryOriginLot, itemReturnsToStock, personalUseReturn } from "@/lib/delivery-returns";
 import { isTreatmentGroup, treatmentGroups, treatmentToken, treatmentWhere, type TreatmentGroup } from "@/lib/request-treatment";
@@ -100,7 +101,7 @@ const historyOrders = {
   "entrega-recente": "Entrega mais recente",
   "entrega-antiga": "Entrega mais antiga",
 } as const;
-const historyReceipts = { anterior: "Entrega anterior", pendente: "Aguardando confirmação", confirmado: "Confirmado" } as const;
+const historyReceipts = { anterior: "Entrega anterior", pendente: "Aguardando confirmação", confirmado: "Confirmado", "nao-confirmado": "Recebimento não confirmado" } as const;
 const historyOrderBy = {
   "registro-recente": [{ createdAt: "desc" }, { id: "desc" }],
   "registro-antigo": [{ createdAt: "asc" }, { id: "asc" }],
@@ -108,7 +109,7 @@ const historyOrderBy = {
   "entrega-antiga": [{ deliveredAt: "asc" }, { createdAt: "asc" }, { id: "asc" }],
 } satisfies Record<keyof typeof historyOrders, Prisma.DeliveryOrderByWithRelationInput[]>;
 
-function deliveryHistoryFilters(query: Query, enabled: boolean) {
+async function deliveryHistoryFilters(query: Query, enabled: boolean, companyId: string) {
   const search = enabled && typeof query.q === "string" ? query.q.trim().slice(0, 100) : "";
   const receipt = enabled && typeof query.recebimento === "string" && Object.hasOwn(historyReceipts, query.recebimento)
     ? query.recebimento as keyof typeof historyReceipts : "";
@@ -119,13 +120,19 @@ function deliveryHistoryFilters(query: Query, enabled: boolean) {
   const where: Prisma.DeliveryWhereInput[] = [];
   const contract = enabled && typeof query.contrato === "string" ? query.contrato.slice(0, 120) : "";
   if (contract) where.push({ OR: [{ warehouseId: contract }, { historicalContractId: contract }] });
-  if (search) where.push({ OR: [
-    { equipment: { name: contains } }, { employee: { name: contains } }, { employee: { registration: contains } },
+  if (search) {
+    // Nome do item e do colaborador sem depender de acento: "jose" acha "JOSÉ", "oculos" acha "ÓCULOS".
+    const [employeeIds, equipmentIds] = await Promise.all([employeeIdsMatching(companyId, search), equipmentIdsMatching(companyId, search)]);
+    where.push({ OR: [
+    { equipmentId: { in: equipmentIds } }, { employeeId: { in: employeeIds } }, { employee: { registration: contains } },
     { contractNumber: contains }, { stock: { warehouse: { contractNumber: contains } } }, { historicalContract: { contractNumber: contains } },
   ] });
+  }
   if (receipt === "anterior") where.push({ warehouseId: null });
   if (receipt === "pendente") where.push(deliveriesAwaitingReceipt);
   if (receipt === "confirmado") where.push({ receipt: { isNot: null } });
+  // "Não confirmar" do colaborador: retirada registrada antes de qualquer confirmação.
+  if (receipt === "nao-confirmado") where.push({ receipt: null, warehouseId: { not: null }, retirements: { some: {} } });
   if (!error && (begin || end)) where.push({ deliveredAt: { gte: begin, lte: end } });
   // Entregas que o próprio destinatário registrou (R.O. para si). A comparação final com o colaborador é feita após a consulta.
   const selfRegistered = enabled && query.registro === "proprio";
@@ -259,7 +266,9 @@ export async function Inventory({ scope, operation, warehouseId = "", lotId = ""
   };
   const rows = [...totals].filter(([, row]) => {
     const search = `${row.item.name} ${row.item.certificate ?? ""}`.toLocaleLowerCase("pt-BR");
-    const low = critical.get(contractBalanceKey(row.warehouse.id, row.item.id))?.quantity;
+    // Igual ao contador "Estoque baixo": vale o alerta do item inteiro ou de qualquer tamanho com saldo abaixo do mínimo.
+    const lowSizes = (sizeAlerts.get(JSON.stringify([row.warehouse.id, row.item.id])) ?? []).filter((alert) => alert.quantity > 0);
+    const low = critical.get(contractBalanceKey(row.warehouse.id, row.item.id))?.quantity || (lowSizes.length ? lowSizes[0].quantity : undefined);
     return search.includes(needle.toLocaleLowerCase("pt-BR")) && (!unit || row.warehouse.unitId === unit) &&
       (!contractFilter || row.warehouse.id === contractFilter) && (!type || row.item.category === type) &&
       (!status || row.item.active === (status === "ativo")) &&
@@ -375,7 +384,7 @@ export async function Inventory({ scope, operation, warehouseId = "", lotId = ""
               })()}</> :
               available || <span className="badge deadline-danger">0 · Sem saldo</span>}
               {/* Saldo de item com CA vencido existe, mas não pode ser entregue nem pedido. */}
-              {available > 0 && caExpired(item) && <><br /><span className="badge deadline-danger">CA vencido · não entregar</span></>}
+              {available > 0 && caExpired(item) && <><br /><span className="badge deadline-danger">CA vencido · só entregue o comprado antes do vencimento</span></>}
               {available > 0 && critical.has(contractBalanceKey(warehouse.id, item.id)) && <><br />
                 <span className="badge deadline-warning">Estoque baixo · mín. {critical.get(contractBalanceKey(warehouse.id, item.id))!.minimum}</span></>}</>, unavailable,
             <div className="operation-actions row-operational-actions">
@@ -515,14 +524,14 @@ export async function Rules({ scope }: { scope: AccessScope }) {
 const queueLabels = { prontos: "Pronto para entregar", "falta-estoque": "Falta estoque", identificar: "Item a identificar" };
 type QueueKey = keyof typeof queueLabels;
 
-function RequestProgress({ status, available, delivered, receipt }: {
-  status: RequestStatus; available: boolean | undefined; delivered?: Date; receipt?: { historical: boolean } | null;
+function RequestProgress({ status, available, delivered, receipt, refused = false }: {
+  status: RequestStatus; available: boolean | undefined; delivered?: Date; receipt?: { historical: boolean } | null; refused?: boolean;
 }) {
   if (status === "CANCELLED" || status === "REJECTED") return <p className="request-availability">Pedido enviado · {requestLabels[status]}</p>;
   const pending = status === "WAITING_CATALOG" ? "Item a identificar" : status === "PENDING_APPROVAL" ? "Aguardando aprovação" :
     available === false ? "Aguardando estoque" : "Aguardando entrega";
   const stage = receipt ? 3 : delivered ? 2 : 1;
-  const receiptStep = receipt?.historical ? historicalReceiptLabel : receipt ? "Recebimento confirmado" : "Confirmação de recebimento";
+  const receiptStep = receipt?.historical ? historicalReceiptLabel : receipt ? "Recebimento confirmado" : refused ? refusedReceiptLabel : "Confirmação de recebimento";
   const steps = ["Pedido enviado", delivered ? "Em atendimento" : pending,
     delivered ? `Entregue em ${formatDay(delivered)}` : "Entregue", receiptStep];
   return <ol className="request-progress" aria-label="Acompanhamento do pedido">
@@ -669,7 +678,7 @@ export async function Requests({ scope, edit, status, sent, queue = "", personal
       const destinations = transferOptions.filter(({ id }) => id !== row.contractId &&
         (id === row.employee.contractId || row.employee.contractLinks.some(({ warehouseId }) => warehouseId === id)));
       const identify = !own && handlesStock(scope) && row.status === "WAITING_CATALOG";
-      const approve = !own && scope.company.requestApprovalEnabled && scope.role === "SUPERVISOR" && row.status === "PENDING_APPROVAL" &&
+      const approve = !own && canDecideRequests(scope) && row.status === "PENDING_APPROVAL" &&
         (row.employeeId !== ownEmployeeId(scope) || Boolean(row.contractId && managedContracts(scope).includes(row.contractId)));
       // Pedido atendido, mas o colaborador ainda não confirmou o recebimento: não é "Concluída" para ele.
       const awaitingReceipt = own && row.status === "COMPLETED" && row.delivery && !row.delivery.receipt && !row.delivery.retirements.length &&
@@ -688,9 +697,10 @@ export async function Requests({ scope, edit, status, sent, queue = "", personal
               row.status === "WAITING_CATALOG" ? "deadline-info" : ""}`}>{awaitingReceipt ? "Entregue · aguardando confirmação" : !own && category ? queueLabels[category] : requestLabels[row.status]}</span>
         </div>
         {own && <RequestProgress status={row.status} available={availability?.ready}
-          delivered={row.delivery?.deliveredAt} receipt={row.delivery?.receipt} />}
-        {own && row.delivery && !row.delivery.receipt && remainingItemQuantity(row.delivery) > 0 && <Link className="button primary request-action"
-          href={`/${companyId}/meus-epis${row.delivery.retirements.length ? "" : "#entrega-" + row.delivery.id}`}>Ir para confirmação</Link>}
+          delivered={row.delivery?.deliveredAt} receipt={row.delivery?.receipt} refused={Boolean(row.delivery && !row.delivery.receipt && row.delivery.retirements.length)} />}
+        {/* Depois de "Não confirmar" não há mais nada a confirmar: o botão some. */}
+        {own && row.delivery && !row.delivery.receipt && !row.delivery.retirements.length && remainingItemQuantity(row.delivery) > 0 && <Link className="button primary request-action"
+          href={`/${companyId}/meus-epis#entrega-${row.delivery.id}`}>Ir para confirmação</Link>}
         {!own && availability && <p className="request-availability">
           <span className={`badge ${availability.tone}`}>{availability.label}</span>
           <span>{availability.detail}</span>
@@ -745,12 +755,12 @@ async function DeliveryCorrection({ scope, id, remove }: { scope: AccessScope; i
     where: { companyId_id: { companyId, id }, voidedAt: null },
     include: {
       employee: { select: { id: true, name: true } }, equipment: { select: { id: true, name: true } },
-      proof: { select: { deliveryId: true } }, receipt: { select: { historical: true, verificationCode: true } },
+      proof: { select: { deliveryId: true } }, receipt: { select: { historical: true, verificationCode: true, acceptanceId: true } },
       retirements: { select: { id: true }, take: 1 }, request: { select: { openedAt: true } },
       _count: { select: { replacementRequests: true } },
     },
   });
-  if (!row || row.receipt?.verificationCode) notFound();
+  if (!row || signedReceipt(row.receipt)) notFound();
   const fields = deliveryCorrectionFields(row);
   const [people, items] = !remove && fields.assignment ? await Promise.all([
     db.employee.findMany({
@@ -938,7 +948,7 @@ export async function Deliveries({ scope, create, requestId, registered, paper =
   if (operator && typeof query.devolver === "string") {
     return <DeliveryReturnDialog scope={scope} deliveryId={query.devolver.slice(0, 120)} back={returnBackPath(companyId, query.voltar)} />;
   }
-  const filters = deliveryHistoryFilters(query, operator);
+  const filters = await deliveryHistoryFilters(query, operator, companyId);
   const deliveryId = operator && typeof query.entrega === "string" ? query.entrega.slice(0, 120) : "";
   const historyRows = await db.delivery.findMany({
     where: { AND: [own ? personalDeliveryWhere(scope) : operationalDeliveryWhere(scope), ...filters.where], ...(deliveryId && { id: deliveryId }) },
@@ -992,11 +1002,11 @@ export async function Deliveries({ scope, create, requestId, registered, paper =
         `Confirmado em ${dateTimeInBrazil.format(row.receipt.confirmedAt)}`}</span>
       {(row.receipt.acceptanceId || row.receipt.verificationCode) && <Link className="text-action" href={receiptSignaturePath(companyId, row.id)}>Ver comprovante de aceite</Link>}
     </div>;
-    if (row.returnedQuantity === row.quantity) return row.independentReturns.length || row.returns.some(({ condition }) => condition === "apto") ? "Devolvido" : "Devolvido para descarte";
+    if (row.returnedQuantity === row.quantity) return returnedLabel([...row.returns, ...row.independentReturns]);
     if (!remainingItemQuantity(row)) return "Substituído sem devolução";
     if (!row.warehouseId) return <span className="badge">Entrega anterior</span>;
     // "Não confirmar": recebimento recusado pelo colaborador, com o motivo e o relato.
-    if (refusal(row)) return <div className="receipt-status"><span className="badge deadline-warning">Recebimento não confirmado</span>
+    if (refusal(row)) return <div className="receipt-status"><span className="badge deadline-warning">{refusedReceiptLabel}</span>
       <small>{retirementLabels[refusal(row)!.reason]}: {refusal(row)!.note}</small></div>;
     if (!canConfirm) return "Aguardando confirmação";
     const action = confirmReceipt.bind(null, companyId, row.id);
@@ -1167,7 +1177,7 @@ export async function Deliveries({ scope, create, requestId, registered, paper =
         // Ações de quem cuida do estoque: devolução (a antiga coluna "Situação do item" saiu) e, para o administrador, editar/apagar.
         ...(operator ? [<>{admin && (row.conferenceRevision || row.receiptClosureReason ? <>Registro preservado
           {!row.warehouseId && !row.historicalContractId && !row.contractNumber && <><br />
-            <Link className="text-action" href={`${root}?informar=${encodeURIComponent(row.id)}`}>Informar contrato</Link></>}</> : row.receipt?.verificationCode ? "Assinado" : <RowActions id={`delivery-actions-${row.id}`}
+            <Link className="text-action" href={`${root}?informar=${encodeURIComponent(row.id)}`}>Informar contrato</Link></>}</> : signedReceipt(row.receipt) ? "Assinado" : <RowActions id={`delivery-actions-${row.id}`}
           label={`Ações de ${row.equipment.name} para ${row.employee.name} em ${formatDay(row.deliveredAt)}`}>
           <Link className="text-action" href={`${root}?edit=${encodeURIComponent(row.id)}`}>Editar</Link>
           {row.returnedQuantity === 0 && row.replacedWithoutReturn === 0 && <Link className="text-action danger" href={`${root}?apagar=${encodeURIComponent(row.id)}`}>Apagar</Link>}

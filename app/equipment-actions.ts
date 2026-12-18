@@ -12,8 +12,8 @@ import { attachmentLimit, replacementPhotoTypes } from "@/lib/attachment-limits"
 import { db } from "@/lib/db";
 import { canCloseContract, canTransferStock, contractPending, operatingContracts } from "@/lib/contract-operations";
 import { contractScoped, contractStockWhere, employeeContractsWhere, employeesWhere, managedContracts, unitsWhere } from "@/lib/directory";
-import { canCloseReceipt, canEditEquipment, canSetContractMinimum, canSetUnitMinimum, deliveryCorrectionFields, handlesStock, hasPersonalEquipment, operationalDeliveryWhere, ownEmployeeId, requestWhere } from "@/lib/equipment-access";
-import { brazilDay, caExpired, caExpiredEntryMessage, caExpiredMessage, deliveryMaxPastDays, formatDay, inUseQuantity, jobTitleKey, plusDays, receiptClosureReasons, remainingItemQuantity, replacementReason, retiredConsumed, requestMaxQuantity, retirementLabels, todayInBrazil } from "@/lib/equipment";
+import { canCloseReceipt, canDecideRequests, canEditEquipment, canSetContractMinimum, canSetUnitMinimum, deliveryCorrectionFields, handlesStock, hasPersonalEquipment, operationalDeliveryWhere, ownEmployeeId, requestWhere } from "@/lib/equipment-access";
+import { brazilDay, caExpired, caExpiredEntryMessage, caExpiredMessage, deliveryMaxPastDays, formatDay, inUseQuantity, jobTitleKey, notReceived, plusDays, receiptClosureReasons, remainingItemQuantity, replacementReason, retiredConsumed, requestMaxQuantity, retirementLabels, todayInBrazil } from "@/lib/equipment";
 import { closedContractReturn, deliveryOriginLot, itemReturnsToStock, personalUseReturn } from "@/lib/delivery-returns";
 import { openRequestStatuses } from "@/lib/reporting";
 import { isTreatmentGroup, treatmentGroups, treatmentToken, treatmentWhere } from "@/lib/request-treatment";
@@ -23,7 +23,7 @@ import { planHistoryImport, readHistoryImport, type HistoryImportResult } from "
 import { contractNumberLabel } from "@/lib/organization";
 import { isMeasureUnit } from "@/lib/measure-units";
 import { employeeSizeFields, gridSizes, isSizeGrid, sizeGridKeys, validSize } from "@/lib/sizes";
-import { acceptanceCode, activeReceiptTerm, receiptHash, receiptPreview, receiptSeal, sealAvailable, type SignedReceipt } from "@/lib/receipt-signature";
+import { acceptanceCode, activeReceiptTerm, receiptHash, receiptPreview, receiptSeal, sealAvailable, signedReceipt, type SignedReceipt } from "@/lib/receipt-signature";
 import { availableLotWhere } from "@/lib/stock-availability";
 
 class InputError extends Error {}
@@ -40,8 +40,10 @@ function field(data: FormData, key: string, label: string, max = 120, optional =
 }
 
 function count(data: FormData, key = "quantity", max = 1_000_000) {
-  const value = Number(text(data, key));
-  if (!Number.isInteger(value) || value < 1 || value > max) invalid(`Informe um número inteiro de 1 a ${max}.`);
+  // Só dígitos: "1e2" ou "0x10" não viram 100 ou 16 por conversão do JavaScript.
+  const raw = text(data, key);
+  const value = /^\d+$/.test(raw) ? Number(raw) : NaN;
+  if (!Number.isInteger(value) || value < 1 || value > max) invalid(`Informe um número inteiro de 1 a ${max.toLocaleString("pt-BR")}.`);
   return value;
 }
 
@@ -153,6 +155,26 @@ async function resolveEquipment(tx: Prisma.TransactionClient, companyId: string,
 export async function saveEquipment(companyId: string, id: string | null, _: FormResult, data: FormData) {
   const result = await mutate(companyId, id ? canEditEquipment : handlesStock, async (tx, _, actorId) => {
     const values = { ...equipmentValues(data), active: data.get("active") === "on" };
+    // Mesmo item cadastrado duas vezes divide saldo e mínimos e fica impossível de distinguir nas listas.
+    if (values.active && await tx.equipment.findFirst({
+      where: { companyId, active: true, category: values.category, certificate: values.certificate, ...(id && { id: { not: id } }),
+        name: { equals: values.name, mode: "insensitive" }, makerModel: { equals: values.makerModel, mode: "insensitive" } },
+      select: { id: true },
+    })) return invalid("Já existe um item ativo com este nome, fabricante e modelo e CA. Edite o item existente.");
+    // Trocar a grade de tamanhos não pode deixar saldo preso: tamanho fora da nova grade (ou saldo sem tamanho) não seria entregue.
+    if (id) {
+      const before = await tx.equipment.findUnique({ where: { companyId_id: { companyId, id } }, select: { sizeGrid: true } });
+      if (before && before.sizeGrid !== values.sizeGrid) {
+        const stuck = (await tx.stock.findMany({ where: { companyId, quantity: { gt: 0 }, lot: { equipmentId: id } },
+          select: { quantity: true, lot: { select: { size: true } } } }))
+          .filter(({ lot }) => values.sizeGrid ? !validSize(values.sizeGrid, lot.size) : Boolean(lot.size));
+        if (stuck.length) {
+          const total = stuck.reduce((sum, { quantity }) => sum + quantity, 0);
+          const sizes = [...new Set(stuck.map(({ lot }) => lot.size || "sem tamanho"))].join(", ");
+          return invalid(`Não dá para trocar a grade agora: há ${total} ${total === 1 ? "unidade" : "unidades"} em estoque (${sizes}) que não ${total === 1 ? "cabe" : "cabem"} na nova grade e não poderiam ser entregues. Ajuste esse saldo no Estoque ("Editar quantidade") e depois troque a grade.`);
+        }
+      }
+    }
     // Foto do item (tirada no celular, arquivo ou imagem colada do Google), já reduzida no navegador.
     const photo = await readAttachment(data, "itemPhoto");
     const equipmentId = id ? (await tx.equipment.update({ where: { companyId_id: { companyId, id } }, data: values, select: { id: true } })).id :
@@ -162,15 +184,21 @@ export async function saveEquipment(companyId: string, id: string | null, _: For
     else if (id && data.get("removePhoto") === "on") await tx.equipmentPhoto.deleteMany({ where: { companyId, equipmentId } });
     // Auditoria: quem cadastrou ou alterou o item.
     await tx.equipmentEvent.create({ data: { companyId, actorId, subjectId: equipmentId, kind: id ? "EQUIPMENT_UPDATED" : "EQUIPMENT_CREATED",
-      note: JSON.stringify({ name: values.name, certificate: values.certificate, active: values.active }) } });
+      note: JSON.stringify({ name: values.name, certificate: values.certificate, active: values.active, sizeGrid: values.sizeGrid || null }) } });
   });
   return finishSave(result, data, `/${companyId}/epis?salvo=1`);
 }
 
 export async function saveWarehouse(companyId: string, warehouseId: string, _: FormResult, data: FormData) {
-  const result = await mutate(companyId, handlesStock, async (tx, scope) => {
-    const contractNumber = field(data, "contractNumber", contractNumberLabel);
+  const result = await mutate(companyId, handlesStock, async (tx, scope, actorId) => {
+    const contractNumber = field(data, "contractNumber", contractNumberLabel).replace(/\s+/g, " ");
+    // "LX-500" e "lx-500" são o mesmo contrato: o número não se repete na mesma unidade.
+    const sameNumber = async (unitId: string) => Boolean(await tx.warehouse.findFirst({ where: { companyId, unitId,
+      contractNumber: { equals: contractNumber, mode: "insensitive" }, ...(warehouseId && { id: { not: warehouseId } }) }, select: { id: true } }));
+    const duplicate = "Já existe um contrato com este número nesta unidade.";
     if (warehouseId) {
+      const current = await tx.warehouse.findUnique({ where: { companyId_id: { companyId, id: warehouseId } }, select: { unitId: true } });
+      if (current && await sameNumber(current.unitId)) return invalid(duplicate);
       const updated = await tx.warehouse.updateMany({
         where: { companyId, AND: [{ id: warehouseId }, contractStockWhere(scope)], active: true, unit: { ...unitsWhere(scope), active: true },
           ...(!canAdminister(scope) && { contractNumber: null }) },
@@ -183,7 +211,9 @@ export async function saveWarehouse(companyId: string, warehouseId: string, _: F
     const unitId = field(data, "unit", "Unidade");
     const unit = await tx.unit.findFirst({ where: { AND: [unitsWhere(scope), { id: unitId, active: true }] } });
     if (!unit) return invalid("Selecione uma unidade ativa no seu escopo.");
-    await tx.warehouse.create({ data: { companyId, unitId, name: contractNumber, contractNumber } });
+    if (await sameNumber(unitId)) return invalid(duplicate);
+    const created = await tx.warehouse.create({ data: { companyId, unitId, name: contractNumber, contractNumber } });
+    await tx.equipmentEvent.create({ data: { companyId, actorId, subjectId: created.id, kind: "CONTRACT_CREATED", note: JSON.stringify({ unitId, contractNumber }) } });
   });
   return finishSave(result, data, `/${companyId}/estoque`);
 }
@@ -261,12 +291,13 @@ type Transfer = { id: string; originId: string; destinationId: string; equipment
 async function transferBetween(tx: Prisma.TransactionClient, scope: AccessScope, actorId: string, transfer: Transfer, approved: boolean) {
   const { companyId } = scope;
   const { id, originId, destinationId, equipmentId, quantity, size } = transfer;
+  // Só o saldo disponível (lote válido e não bloqueado) é transferido; o mais próximo de vencer sai primeiro, como na entrega.
   const positions = await tx.stock.findMany({
-    where: { companyId, warehouseId: originId, quantity: { gt: 0 }, lot: { equipmentId, ...(size && { size }) } },
-    orderBy: [{ lot: { expiresAt: "asc" } }, { lotId: "asc" }],
+    where: { companyId, warehouseId: originId, quantity: { gt: 0 }, lot: { ...availableLotWhere(todayInBrazil()), equipmentId, ...(size && { size }) } },
+    orderBy: [{ lot: { expiresAt: { sort: "asc", nulls: "last" } } }, { lotId: "asc" }],
     select: { lotId: true, quantity: true },
   });
-  if (positions.reduce((sum, row) => sum + row.quantity, 0) < quantity) return invalid(`Saldo insuficiente${size ? ` do tamanho ${size}` : ""} no contrato de origem.`);
+  if (positions.reduce((sum, row) => sum + row.quantity, 0) < quantity) return invalid(`Saldo insuficiente${size ? ` do tamanho ${size}` : ""} no contrato de origem. Lotes vencidos não são transferidos.`);
   const updated = await tx.stockTransfer.updateMany({ where: { companyId, id, executedAt: null, cancelledAt: null },
     data: { executorId: actorId, executedAt: new Date(), ...(approved && { approverId: actorId }) } });
   if (!updated.count) return invalid("Esta transferência já foi resolvida.");
@@ -336,7 +367,7 @@ export async function resolveStockTransfer(companyId: string, id: string, cancel
 
 export async function closeContract(companyId: string, id: string, _: FormResult) {
   const result = await mutate(companyId, canCloseContract, async (tx, scope, actorId) => {
-    const contract = await tx.warehouse.findFirst({ where: { companyId, id, active: true, ...contractStockWhere(scope), unit: unitsWhere(scope) } });
+    const contract = await tx.warehouse.findFirst({ where: { companyId, active: true, unit: unitsWhere(scope), AND: [{ id }, contractStockWhere(scope)] } });
     if (!contract) return invalid("Contrato indisponível no seu escopo.");
     const pending = await contractPending(tx, companyId, id, contract.unitId);
     if (Object.values(pending).some(Boolean)) return invalid("Resolva as pendências do contrato antes de encerrar.");
@@ -483,17 +514,26 @@ export async function saveMySizes(companyId: string, _: FormResult, data: FormDa
 
 export async function setRequestApproval(companyId: string, _: FormResult, data: FormData) {
   const enabled = data.get("enabled") === "on";
+  let released = 0;
   const result = await mutate(companyId, canAdminister, async (tx, scope, actorId) => {
     if (scope.company.requestApprovalEnabled === enabled) return;
     await tx.company.update({ where: { id: companyId }, data: { requestApprovalEnabled: enabled } });
     await tx.equipmentEvent.create({ data: { companyId, actorId, subjectId: companyId, kind: "REQUEST_APPROVAL_CHANGED",
       note: JSON.stringify({ before: scope.company.requestApprovalEnabled, after: enabled }) } });
+    // Sem aprovação, nada fica parado esperando decisão: os pedidos pendentes seguem para atendimento.
+    if (!enabled) {
+      const pending = await tx.equipmentRequest.findMany({ where: { companyId, status: "PENDING_APPROVAL" }, select: { id: true } });
+      released = pending.length;
+      if (released) {
+        await tx.equipmentRequest.updateMany({ where: { companyId, id: { in: pending.map(({ id }) => id) } }, data: { status: "WAITING_DELIVERY" } });
+        await tx.equipmentEvent.createMany({ data: pending.map(({ id }) => ({ companyId, actorId, subjectId: id, kind: "WAITING_DELIVERY",
+          note: "Aprovação desativada pelo administrador" })) });
+      }
+    }
   });
-  return result.success ? { success: enabled ? "Aprovação ativada. Os novos pedidos seguem as regras abaixo." : "Aprovação desativada. Os novos pedidos seguem direto para atendimento." } : result;
+  const releasedText = released === 1 ? " 1 pedido pendente seguiu para atendimento." : released ? ` ${released} pedidos pendentes seguiram para atendimento.` : "";
+  return result.success ? { success: enabled ? "Aprovação ativada. Os novos pedidos seguem as regras abaixo." : "Aprovação desativada. Os novos pedidos seguem direto para atendimento." + releasedText } : result;
 }
-
-const supervisor = (scope: AccessScope) => scope.company.requestApprovalEnabled && scope.role === "SUPERVISOR" &&
-  scope.employee?.active === true;
 
 async function routingStatus(tx: Prisma.TransactionClient, scope: AccessScope, unitId: string, equipmentId: string) {
   if (!scope.company.requestApprovalEnabled) return "WAITING_DELIVERY";
@@ -659,7 +699,7 @@ export async function identifyItem(companyId: string, id: string, _: FormResult,
 }
 
 export async function decideRequest(companyId: string, id: string, decision: "approve" | "reject" | "cancel", _: FormResult, data: FormData) {
-  return mutate(companyId, decision === "cancel" ? (scope) => hasPersonalEquipment(scope) || canAdminister(scope) : supervisor,
+  return mutate(companyId, decision === "cancel" ? (scope) => hasPersonalEquipment(scope) || canAdminister(scope) : canDecideRequests,
     async (tx, scope, actorId) => {
       const allowed = decision === "cancel" ? ["WAITING_CATALOG", "PENDING_APPROVAL", "WAITING_DELIVERY"] : ["PENDING_APPROVAL"];
       const filter = decision === "cancel" && !canAdminister(scope) ? { companyId, employeeId: ownEmployeeId(scope) } : requestWhere(scope);
@@ -1010,11 +1050,15 @@ export async function editDelivery(companyId: string, id: string, _: FormResult,
     } });
     if (!delivery) return invalid("Entrega indisponível no histórico.");
     if (delivery.conferenceRevision || delivery.receiptClosureReason) return invalid("O registro original tem uma conferência ou um encerramento administrativo e deve permanecer preservado.");
-    if (delivery.receipt?.verificationCode) return invalid("Esta entrega tem assinatura eletrônica e precisa permanecer no histórico.");
+    if (signedReceipt(delivery.receipt)) return invalid("Esta entrega tem assinatura eletrônica e precisa permanecer no histórico.");
     const note = field(data, "note", "Motivo da correção", 500);
     const deliveredAt = parseDay(text(data, "deliveredAt"));
     const today = todayInBrazil();
     if (deliveredAt > today) return invalid("A data da entrega não pode ser futura.");
+    // Entrega com baixa no estoque: a nova data segue o mesmo limite do registro (só se a data mudou).
+    if (delivery.warehouseId && deliveredAt.getTime() !== delivery.deliveredAt.getTime() && deliveredAt < plusDays(today, -deliveryMaxPastDays)) {
+      return invalid(`A data da entrega pode ser de até ${deliveryMaxPastDays} dias atrás.`);
+    }
     if (delivery.request && deliveredAt < brazilDay(delivery.request.openedAt)) return invalid("A data não pode ser anterior à abertura da solicitação.");
     if (delivery.request?.itemReturn && deliveredAt < delivery.request.itemReturn.returnedAt) return invalid("A substituição não pode anteceder a devolução registrada.");
     if (delivery.returns[0] && deliveredAt > delivery.returns[0].returnedAt) return invalid("A entrega original não pode ser posterior à devolução registrada.");
@@ -1076,13 +1120,13 @@ export async function voidDelivery(companyId: string, id: string, _: FormResult,
     const key = { companyId_id: { companyId, id } };
     const delivery = await tx.delivery.findUnique({ where: key, select: { voidedAt: true, warehouseId: true, quantity: true, requestId: true, returnedQuantity: true, replacedWithoutReturn: true,
       conferenceRevision: true, receiptClosureReason: true,
-      receipt: { select: { verificationCode: true } },
+      receipt: { select: { verificationCode: true, acceptanceId: true } },
       request: { select: { replacementFor: { select: { voidedAt: true } } } },
       replacementRequests: { where: { status: { in: ["WAITING_CATALOG", "PENDING_APPROVAL", "WAITING_DELIVERY"] } }, select: { id: true } },
     } });
     if (!delivery) return invalid("Entrega indisponível no histórico.");
     if (delivery.voidedAt) return;
-    if (delivery.receipt?.verificationCode) return invalid("Esta entrega tem assinatura eletrônica e precisa permanecer no histórico.");
+    if (signedReceipt(delivery.receipt)) return invalid("Esta entrega tem assinatura eletrônica e precisa permanecer no histórico.");
     if (delivery.returnedQuantity || delivery.replacedWithoutReturn || delivery.conferenceRevision || delivery.receiptClosureReason) return invalid("Esta entrega tem operações relacionadas e precisa permanecer no histórico.");
     const note = field(data, "note", "Motivo da exclusão", 500);
     if (delivery.warehouseId) {
@@ -1133,7 +1177,8 @@ export async function registerIndependentReturn(companyId: string, deliveryId: s
       where: { AND: [operationalDeliveryWhere(scope), { id: deliveryId }] },
       select: { id: true, employeeId: true, equipmentId: true, warehouseId: true, historicalContractId: true, deliveredAt: true,
         quantity: true, returnedQuantity: true, replacedWithoutReturn: true, conferenceMissing: true, retiredQuantity: true,
-        retirements: { select: { id: true }, take: 1 }, equipment: { select: { category: true, reusable: true } },
+        retirements: { select: { id: true, reason: true }, orderBy: { retiredAt: "asc" }, take: 1 }, receipt: { select: { deliveryId: true } },
+        equipment: { select: { category: true, reusable: true } },
         stock: { select: { warehouse: { select: { id: true, active: true, unitId: true } } } },
         historicalContract: { select: { id: true, active: true, unitId: true } },
         replacementRequests: { where: { status: { in: ["WAITING_CATALOG", "PENDING_APPROVAL", "WAITING_DELIVERY"] } }, select: { id: true }, take: 1 } },
@@ -1152,12 +1197,14 @@ export async function registerIndependentReturn(companyId: string, deliveryId: s
     const condition = text(data, "condition");
     if (condition !== "apto" && condition !== "indisponivel") return invalid("Selecione a condição do material.");
     // Item retirado de uso pode ser recolhido fisicamente, mas nunca volta ao saldo disponível: o apto só cobre as unidades em uso.
-    const inUse = inUseQuantity(delivery);
+    // "Não recebi": nada foi usado, então todas as unidades podem voltar como aptas, inclusive EPI de uso individual.
+    const refused = notReceived(delivery);
+    const inUse = refused ? remaining : inUseQuantity(delivery);
     if (condition === "apto" && quantity > inUse) return invalid(inUse ? `Só ${inUse} un. seguem em uso; as unidades retiradas de uso são devolvidas como indisponíveis.` :
       "Este item foi retirado de uso. Registre a devolução como indisponível.");
-    const retiredReturned = retiredConsumed(delivery, quantity, condition === "apto");
+    const retiredReturned = refused ? Math.min(delivery.retiredQuantity, quantity) : retiredConsumed(delivery, quantity, condition === "apto");
     // EPI de uso individual não volta ao estoque: só uniforme ou EPI marcado como reutilizável.
-    if (condition === "apto" && !itemReturnsToStock(delivery.equipment)) return invalid(personalUseReturn);
+    if (condition === "apto" && !refused && !itemReturnsToStock(delivery.equipment)) return invalid(personalUseReturn);
     const lotId = await deliveryOriginLot(tx, companyId, delivery.warehouseId, delivery.id);
     const origin = lotId && delivery.warehouseId ? { companyId, warehouseId: delivery.warehouseId, lotId } : null;
     if (condition === "apto") {

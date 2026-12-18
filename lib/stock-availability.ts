@@ -101,7 +101,7 @@ const sizeApplies = (item: AlertItem, size: string) => Boolean(item.sizeGrid) ==
  * Item com tamanho: cada tamanho é avaliado sozinho (ter 3 PP não atende quem veste GG).
  * Cada combinação de contrato, item e tamanho gera no máximo um alerta.
  */
-export async function stockAlerts(scope: AccessScope, unitId = "", contractId = "") {
+export async function stockAlerts(scope: AccessScope, unitId = "", contractId = "", all = false) {
   const today = todayInBrazil();
   const { companyId } = scope;
   const contracts = await db.warehouse.findMany({
@@ -140,10 +140,18 @@ export async function stockAlerts(scope: AccessScope, unitId = "", contractId = 
   for (const row of contractSettings) if (sizeApplies(row.equipment, row.size)) entry(row.warehouseId, row.equipmentId, row.equipment, row.size);
   // O mínimo geral só gera alerta nos contratos que têm ou já tiveram posição do item (ou mínimo próprio).
   // Sem nenhum contrato com o item, a unidade recebe um único alerta, em vez de um por contrato.
-  const withItem = new Set([...rows.values()].map((row) => stockKey(row.unitId, row.equipmentId, row.size)));
+  // Contratos de cada unidade que têm o item (em qualquer tamanho): o mínimo da unidade por tamanho vale para cada um deles.
+  const withItem = new Map<string, Set<string>>();
+  for (const row of [...rows.values()]) {
+    if (!row.warehouseId) continue;
+    const key = stockKey(row.unitId, row.equipmentId);
+    withItem.set(key, (withItem.get(key) ?? new Set()).add(row.warehouseId));
+  }
   for (const row of unitSettings) {
     if (!sizeApplies(row.equipment, row.size)) continue;
-    if (!contractId && !withItem.has(stockKey(row.unitId, row.equipmentId, row.size))) entry("", row.equipmentId, row.equipment, row.size, row.unitId);
+    const holders = withItem.get(stockKey(row.unitId, row.equipmentId));
+    if (holders) for (const warehouseId of holders) entry(warehouseId, row.equipmentId, row.equipment, row.size);
+    else if (!contractId) entry("", row.equipmentId, row.equipment, row.size, row.unitId);
   }
   const unitNames = new Map(contracts.map((contract) => [contract.unitId, contract.unit.name]));
   const unitMinimum = new Map(unitSettings.map((row) => [stockKey(row.unitId, row.equipmentId, row.size), row.quantity]));
@@ -155,7 +163,7 @@ export async function stockAlerts(scope: AccessScope, unitId = "", contractId = 
     return [key, { ...row, minimum, source, unit: contract ? `${contract.unit.name} · ${contract.contractNumber ?? `${contract.name} · Contrato não informado`}` :
       `${unitNames.get(row.unitId)} · Nenhum contrato com o item`,
       largestWarehouse: row.quantity }] as const;
-  }).filter(([, row]) => stockSituation(row.quantity, row.minimum) !== "normal")
+  }).filter(([, row]) => all || stockSituation(row.quantity, row.minimum) !== "normal")
     .sort(([, a], [, b]) => a.quantity - b.quantity || a.equipment.localeCompare(b.equipment, "pt-BR") || a.unit.localeCompare(b.unit, "pt-BR"));
 }
 

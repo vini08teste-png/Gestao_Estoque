@@ -48,6 +48,11 @@ const actions: Record<string, readonly [string, Group]> = {
   EMPLOYEE_LOCATION_CHANGED: ["Unidade ou contrato do colaborador alterado", "cadastros"],
   EMPLOYEE_CONTRACT_CHANGED: ["Vínculo de contrato alterado", "cadastros"],
   EMPLOYEE_DEACTIVATED: ["Colaborador desligado", "cadastros"],
+  EMPLOYEE_REACTIVATED: ["Colaborador reativado", "cadastros"],
+  UNIT_CREATED: ["Unidade cadastrada", "cadastros"],
+  USER_PASSWORD_RESET: ["Senha temporária definida", "cadastros"],
+  UNIT_UPDATED: ["Unidade alterada", "cadastros"],
+  CONTRACT_CREATED: ["Contrato cadastrado", "cadastros"],
   EMPLOYEE_REMOVED: ["Colaborador apagado", "cadastros"],
   ACCESS_CHANGED: ["Acesso alterado", "cadastros"],
   ACCESS_REMOVED: ["Acesso removido", "cadastros"],
@@ -84,11 +89,25 @@ function noteDetails(note: string | null, names: Map<string, string>) {
   const role = (raw: unknown) => typeof raw === "string" && Object.hasOwn(roles, raw) ? roles[raw as keyof typeof roles] : undefined;
   const parts: string[] = [];
   if (typeof value.name === "string") parts.push(value.name);
+  if (typeof value.email === "string") parts.push(value.email);
+  if (value.active === false) parts.push("Inativo");
+  if (typeof value.sizeGrid === "string") parts.push(`Tamanhos: ${value.sizeGrid}`);
+  // Antes/depois como objetos (acessos, unidades, colaboradores): mostra só o que mudou.
+  if (value.after && typeof value.after === "object" && (value.before === null || typeof value.before === "object")) {
+    const before = (value.before ?? {}) as Record<string, unknown>, after = value.after as Record<string, unknown>;
+    const yes = (raw: unknown) => raw === true ? "sim" : raw === false ? "não" : raw === null || raw === undefined ? "—" : String(raw);
+    const labels: Record<string, [string, (raw: unknown) => string]> = {
+      role: ["Perfil", (raw) => role(raw) ?? yes(raw)], active: ["Ativo", yes], accessActive: ["Acesso ativo", yes], name: ["Nome", yes], allUnits: ["Todas as unidades", yes],
+    };
+    for (const [key, [label, show]] of Object.entries(labels)) {
+      if (key in after && before[key] !== after[key]) parts.push(`${label}: ${show(before[key])} → ${show(after[key])}`);
+    }
+  }
   if (typeof value.registration === "string") parts.push(`Matrícula ${value.registration}`);
   if (typeof value.certificate === "string" && value.certificate) parts.push(`CA ${value.certificate}`);
   if (typeof value.equipmentId === "string" && names.has(value.equipmentId)) parts.push(names.get(value.equipmentId)!);
   if (typeof value.before === "number" && typeof value.after === "number") parts.push(`De ${value.before} para ${value.after}`);
-  if (role(value.after)) parts.push(role(value.before) ? `Perfil: ${role(value.before)} → ${role(value.after)}` : `Perfil: ${role(value.after)}`);
+  if (typeof value.after === "string" && role(value.after)) parts.push(role(value.before) ? `Perfil: ${role(value.before)} → ${role(value.after)}` : `Perfil: ${role(value.after)}`);
   if (typeof value.quantity === "number") parts.push(`Qtd. ${value.quantity}`);
   if (typeof value.version === "number") parts.push(`Versão ${value.version}`);
   if (typeof value.reason === "string" && value.reason) parts.push(`Motivo: ${value.reason.slice(0, 200)}`);

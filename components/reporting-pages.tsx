@@ -14,13 +14,13 @@ import { canAdminister, type AccessScope } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { contractStockWhere, employeesWhere, unitsWhere } from "@/lib/directory";
 import { handlesStock, ownEmployeeId, pendingReceiptWhere, personalDeliveryWhere } from "@/lib/equipment-access";
-import { brazilDay, caText, formatDay, inputDay, inUseQuantity, itemsInUse, missingText, plusDays, todayInBrazil } from "@/lib/equipment";
+import { caText, formatDay, inputDay, inUseQuantity, itemsInUse, missingText, plusDays, todayInBrazil } from "@/lib/equipment";
 import { contractNumberLabel, isCompany, personalEquipmentTitle, roles } from "@/lib/organization";
 import { minimumSourceLabels, requestStockAvailability, stockAlerts, stockBalances, stockDemand } from "@/lib/stock-availability";
 import { personalEquipmentSummary } from "@/lib/personal-equipment-summary";
 import {
   alertKind, alertLabels, canViewReports, deadlineStatus, listDeadlines, openRequestStatuses,
-  individualReport, individualReportLabel, individualReportRows, periodRange, reportFilters, reportKind, reportLabels, reportPeriods, reportRows, screenReport,
+  defaultPeriod, individualReport, individualReportLabel, individualReportRows, periodRange, reportFilters, reportKind, reportLabels, reportPeriods, reportRows, screenReport,
   reportingContracts, reportingEmployees, reportingUnits, unitDeliveryWhere, unitRequestWhere,
   type Deadline, type Query,
 } from "@/lib/reporting";
@@ -114,7 +114,7 @@ export async function Dashboard({ scope, unitId = "" }: { scope: AccessScope; un
     db.equipmentRequest.groupBy({ by: ["status"], where: openRequests, _count: true }),
     db.delivery.count({ where: unconfirmed }),
     personal ? 0 : db.delivery.count({ where: { AND: [deliveryScope, { deliveredAt: { gte: plusDays(today, -29), lte: today } }] } }),
-    scope.role !== "WAREHOUSE" && !personal ? db.employee.count({ where: { ...employeesWhere(scope), active: true, ...(unit && { unitId: unit }) } }) : 0,
+    scope.role !== "WAREHOUSE" && !personal ? db.employee.count({ where: { ...employeesWhere(scope), active: true, ...(unit && { unitId: unit }), ...(ownId && { id: { not: ownId } }) } }) : 0,
     personal ? personalEquipmentSummary(scope) : null,
     ["ADMIN", "MANAGER"].includes(scope.role) && handlesStock(scope) ? db.warehouse.count({ where: { companyId: scope.companyId, ...contractStockWhere(scope), active: true, unit: { ...unitsWhere(scope), active: true, ...(unit && { id: unit }) } } }) : 0,
     scope.role === "ADMIN" && handlesStock(scope) ? db.unit.count({ where: { ...unitsWhere(scope), active: true } }) : 0,
@@ -291,7 +291,7 @@ export async function Alerts({ scope, query }: { scope: AccessScope; query: Quer
     demanda: demand.filter(({ missing }) => missing > 0).map((row) => ({
       ...row, id: `demanda-${row.id}`,
       status: missingText(row.missing), tone: "danger",
-      detail: `${row.requested} pedidas · ${row.available} disponíveis`, action: orderAction,
+      detail: `${row.requested} ${row.requested === 1 ? "pedida" : "pedidas"} · ${row.available} ${row.available === 1 ? "disponível" : "disponíveis"}`, action: orderAction,
     })),
     ca: [],
     lote: [],
@@ -410,7 +410,8 @@ export async function Alerts({ scope, query }: { scope: AccessScope; query: Quer
               const contracts = [...new Set(rows.map((row) => row.contractNumber ?? (row.stock?.warehouse ?? row.historicalContract)?.contractNumber ?? "Contrato não informado"))];
               const sizes = [...new Set(rows.map(({ size }) => size).filter(Boolean))];
               const dates = rows.map(({ deliveredAt }) => deliveredAt).sort((a, b) => a.getTime() - b.getTime());
-              const late = rows.filter((row) => brazilDay(row.deliveredAt) > selected.due).length;
+              // deliveredAt e o prazo do CA já são datas (meia-noite UTC): comparar direto, sem converter fuso.
+              const late = rows.filter((row) => row.deliveredAt > selected.due).length;
               const single = rows.length === 1 && (first.stock?.warehouse ?? first.historicalContract)?.active !== false;
               const cells = [
                 <><strong>{first.employee.name}</strong><small>Matrícula {first.employee.registration}{!first.employee.active && " · Inativo"}</small></>,
@@ -436,14 +437,14 @@ export async function Alerts({ scope, query }: { scope: AccessScope; query: Quer
           <h3>O que fazer</h3>
           {selectedExpired ? <ol>
             <li><strong>Recebeu antes do vencimento:</strong> em regra, pode continuar usando enquanto o item estiver em bom estado e dentro da vida útil.
-              O vencimento do CA impede novas compras e entregas, e o sistema já bloqueia essas entregas.</li>
+              Depois do vencimento não se compra lote novo; o sistema bloqueia novos pedidos e entradas e avisa em cada entrega.</li>
             <li><strong>Recebeu depois do vencimento</strong> (em vermelho na lista): substitua por um item com CA válido o quanto antes.</li>
             <li><strong>Desgaste, dano ou fim da vida útil:</strong> a troca já deve ser feita com um item de CA válido. O colaborador pode pedir pelo
               “Retirar de uso” ou “Precisa de troca” em Meus EPIs.</li>
-            <li><strong>O fabricante renovou o CA?</strong> Atualize a validade no cadastro do item. O alerta some e as entregas voltam a ser liberadas.</li>
+            <li><strong>O fabricante renovou o CA?</strong> Atualize a validade no cadastro do item. O alerta some e pedidos e entradas voltam a ser liberados.</li>
           </ol> : <ol>
             <li>Até o vencimento, nada muda para quem já está com o item.</li>
-            <li>Peça ao fornecedor o CA renovado ou escolha um item substituto antes da data. Depois dela, o sistema bloqueia novas entradas e entregas.</li>
+            <li>Peça ao fornecedor o CA renovado ou escolha um item substituto antes da data. Depois dela, o sistema bloqueia novos pedidos e entradas e avisa em cada entrega.</li>
             <li>Quando o CA for renovado, atualize a validade no cadastro do item.</li>
           </ol>}
           <p className="holders-note">Confirme o procedimento com o técnico de segurança do trabalho da empresa.
@@ -518,7 +519,7 @@ export async function Reports({ scope, query }: { scope: AccessScope; query: Que
   const [units, contracts, employees] = await Promise.all([reportingUnits(scope), reportingContracts(scope), individual ? reportingEmployees(scope) : []]);
   // Entregas e pendências usam os atalhos de período; vencimentos, a janela de alerta; "em falta" não tem período; a ficha, datas livres.
   const usesPeriod = !individual && (kind === "entregas" || kind === "pendencias");
-  const range = usesPeriod ? periodRange(query) : null;
+  const range = usesPeriod ? periodRange(query, defaultPeriod(kind)) : null;
   const effective = range ? { ...query, inicio: range.inicio || undefined, fim: range.fim || undefined } : query;
   const filters = reportFilters(effective, units, contracts);
   const { unit, contract, begin, end } = filters;
@@ -529,9 +530,11 @@ export async function Reports({ scope, query }: { scope: AccessScope; query: Que
   const error = filters.error ?? (individual && selectedEmployee && !employees.some(({ id }) => id === selectedEmployee) ?
     "O colaborador não está disponível no seu escopo." : undefined);
   const base = `/${scope.companyId}/relatorios`;
-  const keep = { contrato: contract?.id ?? "", unidade: unit, periodo: range?.period === "mes" ? "" : range?.period ?? "",
+  // O período só passa entre abas que usam período (Entregas e Pendências); Vencimentos e Em falta não mostram datas.
+  const keep = { contrato: contract?.id ?? "", unidade: unit, periodo: !range || range.period === defaultPeriod(kind) ? "" : range.period,
     inicio: range?.period === "datas" ? range.inicio : "", fim: range?.period === "datas" ? range.fim : "", agrupar: grouped ? "" : "0" };
-  const tabHref = (type: string) => base + params({ ...keep, tipo: type === "entregas" ? "" : type });
+  const tabHref = (type: string) => base + params({ ...keep, tipo: type === "entregas" ? "" : type,
+    ...(type !== "entregas" && type !== "pendencias" && { periodo: "", inicio: "", fim: "" }) });
   const download = `/exportar/${scope.companyId}` + params({
     tipo: kind, unidade: unit, contrato: contract?.id ?? "", inicio: begin ? inputDay(begin) : "", fim: end ? inputDay(end) : "",
   });

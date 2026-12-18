@@ -133,10 +133,15 @@ export async function saveAlertDays(companyId: string, _: FormResult, data: Form
 }
 
 export async function saveUnit(companyId: string, id: string | null, _: FormResult, data: FormData) {
-  const result = await save(companyId, async (tx) => {
-    const values = { name: required(data, "name", "o nome"), active: data.get("active") === "on" };
-    if (id) await tx.unit.update({ where: { companyId_id: { companyId, id } }, data: values });
-    else await tx.unit.create({ data: { companyId, ...values } });
+  const result = await save(companyId, async (tx, actor) => {
+    // Espaços repetidos e maiúsculas/minúsculas não criam outra unidade: "Unidade  Contagem" = "UNIDADE CONTAGEM".
+    const values = { name: required(data, "name", "o nome").replace(/\s+/g, " "), active: data.get("active") === "on" };
+    if (await tx.unit.findFirst({ where: { companyId, name: { equals: values.name, mode: "insensitive" }, ...(id && { id: { not: id } }) }, select: { id: true } })) {
+      throw new FormError("Já existe uma unidade com este nome.");
+    }
+    const before = id ? await tx.unit.findUnique({ where: { companyId_id: { companyId, id } }, select: { name: true, active: true } }) : null;
+    const unit = id ? await tx.unit.update({ where: { companyId_id: { companyId, id } }, data: values }) : await tx.unit.create({ data: { companyId, ...values } });
+    await organizationEvent(tx, companyId, actor, unit.id, id ? "UNIT_UPDATED" : "UNIT_CREATED", { before, after: values });
   });
   return finishSave(result, data, `/${companyId}/unidades`);
 }
@@ -199,8 +204,10 @@ export async function saveEmployee(companyId: string, id: string | null, _: Form
       jobTitle: required(data, "jobTitle", "a função"),
       active: data.get("active") === "on",
     };
-    const unit = await tx.unit.findFirst({ where: { AND: [unitsWhere(scope), { id: unitId }] } });
-    if (!unit) throw new FormError("Selecione uma unidade no seu escopo.");
+    // Unidade inativa só vale para quem já está nela (editar o cadastro antigo); novo vínculo exige unidade ativa.
+    const unit = await tx.unit.findFirst({ where: { AND: [unitsWhere(scope), { id: unitId },
+      { OR: [{ active: true }, ...(id ? [{ employees: { some: { id } } }] : [])] }] } });
+    if (!unit) throw new FormError("Selecione uma unidade ativa no seu escopo.");
     if (contractId && !await tx.warehouse.findFirst({
       where: { companyId, unitId, id: contractId, OR: [
         { active: true, contractNumber: { not: null } },
@@ -251,8 +258,19 @@ export async function saveEmployee(companyId: string, id: string | null, _: Form
         if (supervisor) throw new FormError("Marque pelo menos um contrato de responsabilidade operacional ou altere o perfil em Acessos e perfis.");
       }
     }
-    if (previous?.active && !values.active) cancelledRequests = await cancelRequestsOfDeactivation(tx, companyId, actor, person.id);
-    else if (previous) cancelledRequests = await cancelRequestsOfRemovedContracts(tx, companyId, actor, person.id, contractsBefore, contractsAfter);
+    if (previous?.active && !values.active) {
+      // Desligar pelo "Editar" tem o mesmo efeito do "Apagar → Desativar": acesso desativado e registro na auditoria.
+      const access = await tx.userScope.findFirst({ where: { companyId, employeeId: person.id }, select: { userId: true, active: true } });
+      if (access?.userId === actor) throw new FormError("Outro administrador precisa alterar o cadastro vinculado à sua conta.");
+      if (access?.active) await tx.userScope.update({ where: { companyId_userId: { companyId, userId: access.userId } }, data: { active: false } });
+      await organizationEvent(tx, companyId, actor, person.id, "EMPLOYEE_DEACTIVATED", {
+        before: { active: true, accessActive: access?.active ?? null }, after: { active: false, accessActive: access ? false : null },
+      });
+      cancelledRequests = await cancelRequestsOfDeactivation(tx, companyId, actor, person.id);
+    } else if (previous && !previous.active && values.active) {
+      await organizationEvent(tx, companyId, actor, person.id, "EMPLOYEE_REACTIVATED", { registration: values.registration });
+      cancelledRequests = await cancelRequestsOfRemovedContracts(tx, companyId, actor, person.id, contractsBefore, contractsAfter);
+    } else if (previous) cancelledRequests = await cancelRequestsOfRemovedContracts(tx, companyId, actor, person.id, contractsBefore, contractsAfter);
   }, id ? canAdminister : canAddEmployees);
   if (result.success && cancelledRequests) {
     const what = cancelledRequests === 1 ? "1 solicitação anterior foi cancelada." : `${cancelledRequests} solicitações anteriores foram canceladas.`;
@@ -473,5 +491,7 @@ export async function resetUserPassword(companyId: string, userId: string, _: Fo
     await tx.session.deleteMany({ where: { userId } });
     // A senha temporária libera na hora o bloqueio por tentativas erradas.
     await tx.loginAttempt.deleteMany({ where: { key: { in: [loginAttemptKey(target.email), loginAttemptKey(`password-change:${userId}`)] } } });
+    // Ação sensível: fica na auditoria (sem a senha, claro).
+    await organizationEvent(tx, companyId, actor, userId, "USER_PASSWORD_RESET", { email: target.email });
   });
 }

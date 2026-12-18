@@ -10,6 +10,9 @@ export const handlesStock = (scope: AccessScope) => canAdminister(scope) || scop
 export const hasPersonalEquipment = (scope: AccessScope) => scope.employee?.active === true;
 export const canSetStockMinimum = (scope: AccessScope) => canAdminister(scope) || scope.role === "MANAGER";
 export const canCloseReceipt = canSetStockMinimum;
+/** Aprovar ou recusar pedido pendente: o R.O. do contrato e, acima dele, gestor e administrador. Assim nenhum pedido fica sem quem decida
+ * (contrato sem R.O., R.O. inativo). O escopo de cada um vem de requestWhere. */
+export const canDecideRequests = (scope: AccessScope) => canSetStockMinimum(scope) || (scope.role === "SUPERVISOR" && scope.employee?.active === true);
 /** Editar um item do cadastro (nome, CA, foto...): administrador e gestor. Os demais só cadastram itens novos. */
 export const canEditEquipment = canSetStockMinimum;
 /** Mínimo por contrato: definido pelo gestor nas suas unidades (e pelo administrador). O R.O. consulta. */

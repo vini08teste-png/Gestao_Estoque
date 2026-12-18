@@ -9,6 +9,7 @@ import { Validity } from "@/components/validity";
 import type { Role } from "@/generated/prisma/enums";
 import type { AccessScope } from "@/lib/auth";
 import { db } from "@/lib/db";
+import { foldText } from "@/lib/search";
 import { withSize } from "@/lib/sizes";
 import { canGrantSupervisorAccess, contractScoped, managedContracts } from "@/lib/directory";
 import { handlesStock, requestWhere } from "@/lib/equipment-access";
@@ -92,14 +93,14 @@ export async function TeamOverview({ scope, people, search, status, filters }: {
   const contract = selected("contrato", contracts);
   const pending = typeof filters.pendencia === "string" && Object.hasOwn(pendingOptions, filters.pendencia) ? filters.pendencia : "";
   const grouped = filters.agrupar === "1";
-  const needle = search.toLocaleLowerCase("pt-BR");
+  const needle = foldText(search);
   const scopedPeople = people.filter((person) => {
     const links = linksFor(person);
     const matchesContract = links.some((link) => (!unit || link.unitId === unit) && (!contract || link.id === contract));
     const legacy = !links.some(({ contractNumber }) => contractNumber) && (!unit || person.unitId === unit) && (!contract || contract === "sem-contrato");
     return (!status || person.active === (status === "ativo")) && (matchesContract || legacy) &&
     (!needle || [person.name, person.registration, employeeCompanyName(scope.company.name, person.contractorCompany)]
-      .some((value) => value.toLocaleLowerCase("pt-BR").includes(needle)));
+      .some((value) => foldText(value).includes(needle)));
   });
   const ruleUnits = (person: TeamMember) => {
     const ids = linksFor(person).filter((link) => (!unit || unit === link.unitId) && (!contract || contract === link.id)).map((link) => link.unitId);

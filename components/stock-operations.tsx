@@ -10,7 +10,7 @@ import { canAdminister, type AccessScope } from "@/lib/auth";
 import { canCloseContract, canTransferStock, contractPending, operatingContracts } from "@/lib/contract-operations";
 import { db } from "@/lib/db";
 import { contractStockWhere, unitsWhere } from "@/lib/directory";
-import { caText, formatDay, todayInBrazil } from "@/lib/equipment";
+import { caText, formatDay, inUseQuantity, itemsInUse, todayInBrazil } from "@/lib/equipment";
 import { canSetContractMinimum } from "@/lib/equipment-access";
 import { availableLotWhere, effectiveMinimum, minimumSourceLabels, stockSituation } from "@/lib/stock-availability";
 import { stockContractLabel } from "@/lib/organization";
@@ -133,9 +133,14 @@ export async function StockOperation({ scope, operation, warehouseId, lotId, vie
   }
   if (operation === "encerrar") {
     if (!canCloseContract(scope)) notFound();
-    const contract = await db.warehouse.findFirst({ where: { companyId, id: warehouseId, active: true, ...contractStockWhere(scope), unit: unitsWhere(scope) }, include: { unit: true } });
+    const contract = await db.warehouse.findFirst({ where: { companyId, active: true, unit: unitsWhere(scope), AND: [{ id: warehouseId }, contractStockWhere(scope)] }, include: { unit: true } });
     if (!contract) notFound();
     const pending = await contractPending(db, companyId, contract.id, contract.unitId);
+    // Não bloqueia o encerramento, mas quem encerra precisa saber quantas unidades ficam com as pessoas sem poder ser devolvidas.
+    const inUse = itemsInUse(await db.delivery.findMany({ where: { companyId, warehouseId: contract.id, voidedAt: null },
+      select: { employeeId: true, quantity: true, returnedQuantity: true, replacedWithoutReturn: true, conferenceMissing: true, retiredQuantity: true } }));
+    const inUseUnits = inUse.reduce((sum, row) => sum + inUseQuantity(row), 0);
+    const inUsePeople = new Set(inUse.map(({ employeeId }) => employeeId)).size;
     const id = encodeURIComponent(contract.id);
     const items = {
       stock: ["Unidades no estoque", "Transfira o saldo para outro contrato ou ajuste a posição em Estoque.", `${root}?contrato=${id}`, "Consultar saldo do contrato"],
@@ -154,6 +159,8 @@ export async function StockOperation({ scope, operation, warehouseId, lotId, vie
           <dd><strong>{count}</strong></dd>
         </div>;
       })}</dl>
+      {inUseUnits > 0 && <p className="feedback warning" role="note"><strong>{inUseUnits} {inUseUnits === 1 ? "unidade continua" : "unidades continuam"} em uso com {inUsePeople} {inUsePeople === 1 ? "colaborador" : "colaboradores"}.</strong> Se forem devolvidas, registre a devolução antes de encerrar.{" "}
+        <Link className="text-action" href={`/${companyId}/entregas?contrato=${id}`}>Ver entregas do contrato</Link></p>}
       <p className="contract-closure-note">Enquanto o contrato estiver encerrado, não será possível registrar devoluções de itens entregues por ele.
         Para registrar uma devolução depois, o administrador poderá reativar o contrato.</p>
       {Object.values(pending).some(Boolean) ? <p className="empty">Resolva as pendências antes de encerrar o contrato.</p> :

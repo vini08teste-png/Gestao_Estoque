@@ -20,6 +20,7 @@ import { db } from "@/lib/db";
 import { canAddEmployees, canGrantSupervisorAccess, contractIdentity, contractStockWhere, employeeContractsWhere, employeeContractLinksSelect, employeeHasDependencies, employeeRemovalSelect, employeesWhere, managedContracts, unitsWhere } from "@/lib/directory";
 import { assignableRoles, companyBrands, employeeCompanyName, isCompany, roles } from "@/lib/organization";
 import { passwordLength } from "@/lib/password";
+import { employeeIdsMatching } from "@/lib/search";
 import { passwordRule, settingKeys, settingRules, stockMinimumRule, systemSettings, type SettingKey } from "@/lib/settings";
 import type { Role } from "@/generated/prisma/enums";
 
@@ -231,6 +232,7 @@ async function Employees({ scope, edit, supervisorAccess, query, status, filters
         ...(contractFilter ? [{ OR: [{ contractId: contractFilter }, { contractLinks: { some: { warehouseId: contractFilter } } }] }] : []),
       ],
       ...(!team && query ? { OR: [
+        { id: { in: await employeeIdsMatching(companyId, query) } },
         { name: { contains: query, mode: "insensitive" } },
         { registration: { contains: query, mode: "insensitive" } },
         { contractorCompany: { contains: query, mode: "insensitive" } },
@@ -241,6 +243,9 @@ async function Employees({ scope, edit, supervisorAccess, query, status, filters
       scope: { select: { userId: true, role: true, active: true } } },
     orderBy: { name: "asc" },
   });
+  // Filtros que chegam por atalho (card da Visão geral) ficam visíveis e podem ser limpos, em vez de agir escondidos.
+  const filterUnits = !team && scope.role !== "EMPLOYEE" ? await db.unit.findMany({ where: unitsWhere(scope), select: { id: true, name: true }, orderBy: { name: "asc" } }) : [];
+  const filterContract = contractFilter ? await db.warehouse.findFirst({ where: { companyId, id: contractFilter }, select: { contractNumber: true, name: true } }) : null;
   return (
     <>
       <Heading title={title} description={team ? undefined : scope.company.name}
@@ -256,10 +261,15 @@ async function Employees({ scope, edit, supervisorAccess, query, status, filters
         <form className="filters" action={base}>
           {contractFilter && <input type="hidden" name="contrato" value={contractFilter} />}
           <label className="field">Nome, matrícula ou empresa<input name="q" type="search" maxLength={80} defaultValue={query} /></label>
+          {filterUnits.length > 1 && <label className="field">Unidade<select name="unidade" defaultValue={unitFilter}>
+            <option value="">Todas</option>{filterUnits.map((unit) => <option key={unit.id} value={unit.id}>{unit.name}</option>)}
+          </select></label>}
           <label className="field">Situação<select name="status" defaultValue={status}>
             <option value="">Todas</option><option value="ativo">Ativo</option><option value="inativo">Inativo</option>
           </select></label>
           <button className="button" type="submit">Filtrar</button>
+          {filterContract && <p className="report-note">Contrato: {filterContract.contractNumber ?? filterContract.name} · <Link className="text-action"
+            href={base + "?" + new URLSearchParams({ ...(query && { q: query }), ...(status && { status }), ...(unitFilter && { unidade: unitFilter }) })}>ver todos</Link></p>}
         </form>
       )}
       {scope.role === "SUPERVISOR" && !managedContracts(scope).length && <p className="feedback">Peça a um administrador para vincular seu cadastro a um contrato.</p>}

@@ -5,7 +5,7 @@ import type { AccessScope } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { contractStockWhere, employeesWhere, unitsWhere } from "@/lib/directory";
 import { operationalDeliveryWhere, ownEmployeeId, pendingReceiptWhere, personalDeliveryWhere, requestWhere } from "@/lib/equipment-access";
-import { administrativelyClosedReceipt, brazilDay, caText, formatDay, plusDays, requestLabels, todayInBrazil } from "@/lib/equipment";
+import { administrativelyClosedReceipt, brazilDay, caText, formatDay, itemsInUse, plusDays, refusedReceiptLabel, requestLabels, returnedLabel, todayInBrazil } from "@/lib/equipment";
 import { contractNumberLabel } from "@/lib/organization";
 import { historicalReceiptLabel, receiptSignaturePath } from "@/lib/receipt-signature";
 import { withSize } from "@/lib/sizes";
@@ -145,11 +145,18 @@ export async function listDeadlines(scope: AccessScope, {
   const location = { ...unitsWhere(scope), ...(unit && { AND: [{ id: unit }] }) };
   // O filtro de contrato entra em AND para não substituir a restrição de contratos do R.O.
   const place: Prisma.WarehouseWhereInput = { ...contractStockWhere(scope), unit: location, ...(contract && { AND: [{ id: contract }] }) };
+  const scoped = Boolean(unit || contract || !scope.allUnits);
+  // CA também importa quando a equipe está usando o item, mesmo sem saldo dele no contrato (ex.: ficha antiga).
+  const inUse = need("ca") && scoped ? [...new Set(itemsInUse(await db.delivery.findMany({
+    where: { AND: [unitDeliveryWhere(scope, unit), ...(contract ? [{ OR: [{ warehouseId: contract }, { historicalContractId: contract }] }] : []),
+      { voidedAt: null, equipment: { companyId, category: "EPI", active: true, caExpiresAt: { lte: cutoff } } }] },
+    select: { equipmentId: true, quantity: true, returnedQuantity: true, replacedWithoutReturn: true, conferenceMissing: true, retiredQuantity: true },
+  })).map(({ equipmentId }) => equipmentId))] : [];
   const [certificates, lots] = await Promise.all([
     need("ca") ? db.equipment.findMany({
       where: {
         companyId, category: "EPI", active: true, caExpiresAt: { lte: cutoff },
-        ...((unit || contract || !scope.allUnits) && { lots: { some: { stocks: { some: { warehouse: place } } } } }),
+        ...(scoped && { OR: [{ lots: { some: { stocks: { some: { warehouse: place } } } } }, { id: { in: inUse } }] }),
       },
       select: { id: true, name: true, certificate: true, caExpiresAt: true },
     }) : [],
@@ -192,8 +199,10 @@ async function deliveredItems(scope: AccessScope, filters: Filters, kind: Report
       stock: { select: { warehouse: { select: { contractNumber: true, unit: { select: { name: true } } } } } },
       historicalContract: { select: { unit: { select: { name: true } } } },
       receipt: { select: { historical: true, verificationCode: true, confirmedAt: true, acceptance: { select: { code: true, confirmedAt: true } } } },
-      returns: { select: { returnedAt: true }, orderBy: { returnedAt: "asc" } },
-      independentReturns: { select: { returnedAt: true, quantity: true }, orderBy: { returnedAt: "asc" } },
+      returns: { select: { returnedAt: true, condition: true }, orderBy: { returnedAt: "asc" } },
+      independentReturns: { select: { returnedAt: true, quantity: true, condition: true }, orderBy: { returnedAt: "asc" } },
+      // "Não confirmar" grava uma retirada antes de qualquer confirmação: a entrega deixa de estar aguardando.
+      retirements: { select: { id: true }, take: 1 },
     },
     orderBy: [{ deliveredAt: "desc" }, { id: "desc" }],
   });
@@ -223,7 +232,7 @@ export async function individualReportRows(scope: AccessScope, filters: Filters,
       href: receiptSignaturePath(scope.companyId, row.id), label: `Assinatura eletrônica · ${row.receipt.verificationCode}`,
     } : "";
     const receipt = row.receipt ? row.receipt.historical ? "Registro anterior" : formatDay(brazilDay(row.receipt.confirmedAt)) :
-      row.receiptClosureReason ? administrativelyClosedReceipt : row.stock ? "Aguardando confirmação" : "";
+      row.receiptClosureReason ? administrativelyClosedReceipt : !row.stock ? "" : row.retirements.length ? refusedReceiptLabel : "Aguardando confirmação";
     return [quantity, measure, item, ca, contract, delivery, signature, returned, "", receipt];
   }) };
 }
@@ -252,9 +261,7 @@ export async function reportRows(scope: AccessScope, kind: ReportKind, filters: 
     columns: ["Colaborador", ...deliveryReportColumns, "Empresa", "Unidade", "Recebimento"],
     rows: deliveries.map((row) => [
       row.employee, ...deliveryCells(row), company, row.stock?.warehouse.unit.name ?? row.historicalContract?.unit.name ?? row.employee.unit.name,
-      row.receiptClosureReason ? administrativelyClosedReceipt : row.returnedQuantity === row.quantity ? row.independentReturns.length ? "Devolvido" : "Devolvido para descarte" :
-        row.receipt?.historical ? historicalReceiptLabel : row.receipt ? "Confirmado" :
-          !row.stock ? "Entrega anterior" : "Aguardando confirmação",
+      deliveryStatus(row),
     ]),
   };
 
@@ -287,7 +294,8 @@ export async function reportRows(scope: AccessScope, kind: ReportKind, filters: 
  * Comprar = pedidos + mínimo − disponível. Ter 3 PP não cobre um pedido de GG: cada tamanho é uma linha.
  */
 async function purchaseList(scope: AccessScope, { unit, contract }: Filters) {
-  const [alerts, demand] = await Promise.all([stockAlerts(scope, unit, contract?.id ?? ""), stockDemand(scope, unit)]);
+  // Todas as posições (não só as abaixo do mínimo): um pedido pode consumir o saldo e levar o item para baixo do mínimo.
+  const [alerts, demand] = await Promise.all([stockAlerts(scope, unit, contract?.id ?? "", true), stockDemand(scope, unit)]);
   type Row = { unit: string; equipment: string; certificate: string | null; available: number; requested: number; minimum: number | null };
   const rows = new Map<string, Row>();
   for (const [key, row] of alerts) {
@@ -303,7 +311,7 @@ async function purchaseList(scope: AccessScope, { unit, contract }: Filters) {
   return [...rows.values()].map((row) => {
     const buy = Math.max(0, row.requested + (row.minimum ?? 0) - row.available);
     const reason = row.requested > row.available ? "Pedidos sem saldo" : row.minimum !== null && row.available < row.minimum ? "Abaixo do mínimo" :
-      row.available === 0 ? "Sem estoque (sem mínimo definido)" : "Pedidos aguardando";
+      row.available === 0 ? "Sem estoque (sem mínimo definido)" : row.requested ? "Pedidos deixam abaixo do mínimo" : "Pedidos aguardando";
     return { ...row, buy, reason };
   }).filter((row) => row.buy > 0 || row.available === 0)
     .sort((a, b) => a.unit.localeCompare(b.unit, "pt-BR") || a.equipment.localeCompare(b.equipment, "pt-BR"));
@@ -324,9 +332,14 @@ export type ScreenRow = { group: string; unit: string; cells: ScreenCell[]; pend
 export type ScreenReport = { columns: string[]; rows: ScreenRow[]; totals: [number, string][] };
 
 type DeliveredItem = Awaited<ReturnType<typeof deliveredItems>>[number];
-const deliveryStatus = (row: DeliveredItem) =>
-  row.receiptClosureReason ? administrativelyClosedReceipt : row.returnedQuantity === row.quantity ? "Devolvido" :
-    row.receipt?.historical ? historicalReceiptLabel : row.receipt ? "Confirmado" : !row.stock ? "Entrega anterior" : "Aguardando confirmação";
+/** Situação da entrega, a mesma na tela e no CSV. */
+function deliveryStatus(row: DeliveredItem) {
+  if (row.receiptClosureReason) return administrativelyClosedReceipt;
+  if (row.returnedQuantity === row.quantity) return returnedLabel([...row.returns, ...row.independentReturns]);
+  if (row.receipt) return row.receipt.historical ? historicalReceiptLabel : "Confirmado";
+  if (!row.stock) return "Entrega anterior";
+  return row.retirements.length ? refusedReceiptLabel : "Aguardando confirmação";
+}
 const quantityText = (quantity: number, unit: string | null | undefined) => `${quantity} ${measureUnitLabel(unit).toLocaleLowerCase("pt-BR")}`;
 const person = (employee: { name: string; registration?: string | null }): ScreenCell =>
   ({ text: employee.name, note: employee.registration ? `Mat. ${employee.registration}` : undefined });
@@ -353,7 +366,8 @@ export async function screenReport(scope: AccessScope, kind: ReportKind, filters
       ] };
     });
     return { columns: ["Colaborador", "Item", "CA", "Qtd.", "Entregue em", "Devolução", "Recebimento"], rows, totals: [
-      plural(rows.length, "entrega", "entregas"), plural(new Set(rows.map((row) => (row.cells[0] as { text: string }).text)).size, "colaborador", "colaboradores"),
+      plural(rows.length, "entrega", "entregas"), // Pessoas, não nomes: dois "CARLOS SILVA" com matrículas diferentes contam como dois.
+      plural(new Set(rows.map((row) => { const cell = row.cells[0] as { text: string; note?: string }; return `${cell.text}|${cell.note ?? ""}`; })).size, "colaborador", "colaboradores"),
       plural(rows.filter((row) => row.pending).length, "aguardando confirmação", "aguardando confirmação")] };
   }
   if (kind === "pendencias") {
@@ -404,10 +418,12 @@ export async function screenReport(scope: AccessScope, kind: ReportKind, filters
 /** Período por atalho: este mês, mês passado, últimos 90 dias, todo o período ou datas escolhidas. */
 export const reportPeriods = { mes: "Este mês", anterior: "Mês passado", "90": "Últimos 90 dias", todos: "Todo o período", datas: "Escolher datas…" } as const;
 export type ReportPeriod = keyof typeof reportPeriods;
-export function periodRange(query: Query): { period: ReportPeriod; inicio: string; fim: string } {
+/** Pendências são um acúmulo: por padrão mostram tudo; entregas, o mês atual. */
+export const defaultPeriod = (kind: ReportKind): ReportPeriod => kind === "pendencias" ? "todos" : "mes";
+export function periodRange(query: Query, fallback: ReportPeriod = "mes"): { period: ReportPeriod; inicio: string; fim: string } {
   const raw = typeof query.periodo === "string" ? query.periodo : "";
   const chosen = typeof query.inicio === "string" || typeof query.fim === "string";
-  const period: ReportPeriod = Object.hasOwn(reportPeriods, raw) ? raw as ReportPeriod : chosen ? "datas" : "mes";
+  const period: ReportPeriod = Object.hasOwn(reportPeriods, raw) ? raw as ReportPeriod : chosen ? "datas" : fallback;
   const today = todayInBrazil();
   const day = (date: Date) => date.toISOString().slice(0, 10);
   const first = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), 1));

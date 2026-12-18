@@ -8,7 +8,7 @@ import { db } from "@/lib/db";
 import { withSize } from "@/lib/sizes";
 import { closedContractReturn, deliveryOriginLot, itemReturnsToStock, personalUseReturn, returnConditions } from "@/lib/delivery-returns";
 import { handlesStock, operationalDeliveryWhere } from "@/lib/equipment-access";
-import { caText, formatDay, inputDay, inUseQuantity, remainingItemQuantity, todayInBrazil } from "@/lib/equipment";
+import { caText, formatDay, inputDay, inUseQuantity, notReceived, remainingItemQuantity, todayInBrazil } from "@/lib/equipment";
 import { stockContractLabel } from "@/lib/organization";
 
 /** Caminho interno seguro para voltar à tela de origem da devolução. */
@@ -27,7 +27,7 @@ export async function DeliveryReturnDialog({ scope, deliveryId, back }: { scope:
       employee: { select: { name: true, registration: true } }, equipment: { select: { name: true, certificate: true } },
       stock: { select: { warehouse: { select: { name: true, contractNumber: true, active: true, unit: { select: { name: true } } } } } },
       historicalContract: { select: { name: true, contractNumber: true, active: true, unit: { select: { name: true } } } },
-      retirements: { select: { id: true }, take: 1 },
+      retirements: { select: { id: true, reason: true }, orderBy: { retiredAt: "asc" }, take: 1 }, receipt: { select: { deliveryId: true } },
       replacementRequests: { where: { status: { in: ["WAITING_CATALOG", "PENDING_APPROVAL", "WAITING_DELIVERY"] } }, select: { id: true }, take: 1 },
     },
   });
@@ -39,9 +39,11 @@ export async function DeliveryReturnDialog({ scope, deliveryId, back }: { scope:
   const lot = lotId ? await db.equipmentLot.findUnique({ where: { companyId_id: { companyId, id: lotId } },
     select: { expiresAt: true, blocked: true, equipment: { select: { active: true, category: true, reusable: true } } } }) : null;
   // EPI de uso individual (protetor auricular, luva, respirador...) não volta ao estoque: só uniforme ou EPI marcado como reutilizável.
-  const personalUse = Boolean(lot && !itemReturnsToStock(lot.equipment));
-  // Unidades retiradas de uso nunca voltam ao estoque: o apto só cobre as unidades em uso.
-  const inUse = inUseQuantity(row);
+  // "Não recebi": o material não chegou a ser usado; mesmo EPI de uso individual pode voltar ao estoque.
+  const refused = notReceived(row);
+  const personalUse = !refused && Boolean(lot && !itemReturnsToStock(lot.equipment));
+  // Unidades retiradas de uso nunca voltam ao estoque: o apto só cobre as unidades em uso (ou todas, se não foram recebidas).
+  const inUse = refused ? remaining : inUseQuantity(row);
   const reusable = inUse > 0 && !personalUse && Boolean(lot && !lot.blocked && lot.equipment.active && (!lot.expiresAt || lot.expiresAt >= today));
   const unavailable = contract && !contract.active ? closedContractReturn : row.replacementRequests.length ? "Há uma troca em aberto para esta entrega. Conclua ou cancele a troca antes da devolução." :
       !remaining ? (row.retirements.length ? "As unidades retiradas de uso desta entrega já foram devolvidas." : "Não há unidades em uso nesta entrega.") : "";
@@ -72,7 +74,8 @@ export async function DeliveryReturnDialog({ scope, deliveryId, back }: { scope:
           <legend>Condição do material</legend>
           <label className="check"><input type="radio" name="condition" value="apto" required disabled={!reusable} /> {returnConditions.apto}</label>
           <label className="check"><input type="radio" name="condition" value="indisponivel" required defaultChecked={!reusable} /> {returnConditions.indisponivel}</label>
-          {reusable && row.retiredQuantity > 0 && <small>Apto vale só para as {inUse} un. em uso; as {row.retiredQuantity} un. retiradas de uso são devolvidas como indisponíveis.</small>}
+          {refused && reusable && <small>O colaborador informou que não recebeu: se o material está em condições, devolva como apto e ele volta ao estoque.</small>}
+          {!refused && reusable && row.retiredQuantity > 0 && <small>Apto vale só para as {inUse} un. em uso; as {row.retiredQuantity} un. retiradas de uso são devolvidas como indisponíveis.</small>}
           {!reusable && <small>{!inUse && row.retiredQuantity > 0 ? "Este item foi retirado de uso. A devolução é registrada como indisponível e não volta ao estoque." : !lotId ? "O lote original não foi identificado. O material não volta automaticamente ao estoque; trate a entrada no estoque se for o caso." :
             personalUse ? personalUseReturn : "O lote original está vencido, bloqueado ou o item está inativo."}</small>}
         </fieldset>

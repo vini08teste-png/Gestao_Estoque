@@ -82,6 +82,13 @@ export const caExpiredEntryMessage = (expiredOn: Date) =>
 export const requestMaxQuantity = 10;
 /** Entrega com baixa de estoque: data de até 30 dias atrás. Registros mais antigos vão em "Registrar entregas anteriores". */
 export const deliveryMaxPastDays = 30;
+/** Devolução total, igual em telas, relatórios e CSV: se alguma parte voltou apta, "ao estoque"; senão, "para descarte". */
+export const returnedLabel = (returns: { condition: string }[]) =>
+  returns.some(({ condition }) => condition === "apto") ? "Devolvido ao estoque" : "Devolvido para descarte";
+export const refusedReceiptLabel = "Recebimento não confirmado";
+/** "Não recebi / item errado" antes de qualquer confirmação: o material nunca foi usado e pode voltar ao estoque como apto. */
+export const notReceived = (row: { receipt: unknown; retirements: { reason: string }[] }) =>
+  !row.receipt && row.retirements.some(({ reason }) => reason === "NOT_RECEIVED");
 
 export function plusDays(date: Date, days: number) {
   const result = new Date(date);

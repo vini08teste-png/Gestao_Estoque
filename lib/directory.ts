@@ -27,6 +27,7 @@ export const managesByContract = (scope: AccessScope) => scope.role === "MANAGER
 /** Quem enxerga por contrato, e não por unidade: o R.O. (contratos sob sua responsabilidade) e o gestor por contratos. */
 export const contractScoped = (scope: AccessScope) => scope.role === "SUPERVISOR" || managesByContract(scope);
 
+// Atenção: devolve um filtro por id. Para buscar um contrato específico, combine com AND ([{ id }, contractStockWhere(scope)]); espalhar junto de `id` sobrescreve um dos dois.
 export function contractStockWhere(scope: AccessScope): Prisma.WarehouseWhereInput {
   return contractScoped(scope) ? { id: { in: managedContracts(scope) } } : {};
 }
